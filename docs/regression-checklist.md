@@ -226,6 +226,15 @@ macro in the way if each fits the other's place; otherwise the drop is refused a
 **MC-15 — Covered cells.** A cell covered by a larger macro cannot be given a new macro. Shrinking a
 screen under a resized macro draws it cut to the new grid; growing the screen again restores its size.
 
+**MC-16 — Readout macro (value face).** A macro whose action reports a `text` reading is drawn with
+the value face instead of the icon face, with no icon: the reading fills the cell and a tap still
+runs the action. Before the first reading arrives, and whenever it cannot be read, the cell shows
+`–` rather than going blank. **Text Size** `Fit to cell` shrinks longer values to fit on one line,
+down to a floor; past that the value is ellipsised (`Some Very Long Trac…`) rather than shrinking
+away to nothing or spilling over the edge. The fixed sizes ellipsise the same way. **Before Value**
+and **After Value** wrap the reading (`$`, `°C`) and count toward the fitted size. Check at several
+macro sizes — a 1x1 cell is where the ellipsis shows first.
+
 ---
 
 ## E. Pairing and device access (`PA`)
@@ -389,6 +398,8 @@ separately and mark untested platforms as **not verified** rather than leaving t
 | AC-05 | Key Combo | `osascript` System Events | PowerShell `SendKeys`; `keybd_event` when the combo has the Windows key | `xdotool`, falling back to `ydotool` |
 | AC-06 | Type Text | `osascript` keystroke | PowerShell `SendKeys` | `xdotool type`, falling back to `ydotool type` |
 | AC-07 | Multimedia Control | `osascript` (Music/Spotify, else media keys) | PowerShell media keys (`SendKeys`), nothing to install | `playerctl`; volume via `wpctl` → `pactl` → `amixer` |
+| AC-10 | System Stats | `os` counters; battery via `pmset`; memory via `vm_stat` | `os` counters; battery via `Win32_Battery` | `os` counters; battery and memory via `/proc` and `/sys` |
+| AC-11 | Now Playing | `osascript` (Music, then Spotify) | not supported — reads blank | `playerctl metadata` |
 
 **AC-01 — Shell Command.** A command with an observable side effect (e.g. writing a file) runs and
 produces that effect. An empty or missing command logs a warning and does nothing. Include a quoted
@@ -428,6 +439,24 @@ it presses the system volume key, so it steps by the OS amount (2%) and shows th
 toggles.
 ⚠ macOS prefers Music, then Spotify, and only sends media keys if neither is running, so the
 behavior depends on what is open.
+
+**AC-10 — System Stats.** A macro bound to System Stats draws as a value face (MC-16) and shows a
+live reading for the chosen `stat`. `CPU` shows a percentage that climbs while the computer is
+busy; it reads blank for the first second, since a percentage needs two samples to exist.
+`Memory` shows used over installed (`18.4 / 24 GB`), counting cache the OS would hand back as
+available — not `os.freemem()` alone, which reports a healthy Mac or Linux box as ~99% full.
+`Battery` shows a percentage, or blank on a machine with no battery. Tapping the macro runs
+nothing; it only refreshes the reading.
+
+**AC-11 — Now Playing.** With a track playing in Music or Spotify (macOS) or any MPRIS player
+(Linux), a Now Playing macro shows `Artist — Title` and follows a track change within a second or
+two. With nothing playing it reads blank. A track with no artist shows just the title. Tapping it
+does nothing on purpose — the readout sits next to the media buttons, and a mis-tap must not stop
+the music.
+⚠ macOS needs Automation permission for the host app to ask Music or Spotify; without it the
+reading stays blank. Each query is capped at two seconds, so a player that never answers slows the
+reading rather than wedging it.
+⚠ Windows has no equivalent and always reads blank; the action logs "unsupported platform" once.
 
 **AC-08 — Unknown action id.** A macro referencing an action id that no longer exists logs a
 warning on trigger and does nothing.
@@ -579,5 +608,7 @@ deliberate decision — preserve, or a separate ticket — before the matching M
 | AC-01 | Shell Command is passed to the shell unescaped |
 | AC-05/06 | macOS needs Accessibility permission; without it, input actions fail silently |
 | AC-07 | macOS `Mute` does not toggle; behavior depends on Music/Spotify being open |
+| AC-10 | Battery is blank on a machine without one, which is indistinguishable from a failed read |
+| AC-11 | Now Playing is always blank on Windows, and on macOS without Automation permission |
 | SE-03 | `Cancel` does not leave the Settings page |
 | ~~SE-10~~ | ~~The `Button haptics` toggle is decorative and does nothing~~ (fixed by MAC-45) |

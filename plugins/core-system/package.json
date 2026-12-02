@@ -12,7 +12,8 @@
     "actions": {
       "launchApp": {},
       "shellCommand": {},
-      "sendNotification": {}
+      "sendNotification": {},
+      "systemStats": {}
     }
   }
 }

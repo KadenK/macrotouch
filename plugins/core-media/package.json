@@ -44,12 +44,26 @@
         "name": {
           "darwin": "osascript"
         }
+      },
+      "linux-playerctl": {
+        "type": "command",
+        "name": {
+          "linux": "playerctl"
+        },
+        "message": "playerctl is not installed",
+        "hint": "Install playerctl to read the current track"
       }
     },
     "actions": {
       "multimediaControl": {
         "requires": [
           "linux-media",
+          "mac-media"
+        ]
+      },
+      "nowPlaying": {
+        "requires": [
+          "linux-playerctl",
           "mac-media"
         ]
       }
