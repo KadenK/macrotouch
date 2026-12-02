@@ -6,26 +6,21 @@
         type="text"
         :value="modelValue"
         class="input-field"
-        placeholder="Enter file path"
+        placeholder="Paste a file or folder path"
         @input="onInput"
       />
-      <button type="button" class="browse-button" @click="openFilePicker">Browse</button>
+      <template v-if="canBrowse">
+        <button type="button" class="browse-button" @click="browse('file')">File</button>
+        <button type="button" class="browse-button" @click="browse('folder')">Folder</button>
+      </template>
     </div>
-
-    <input
-      ref="filePickerInput"
-      type="file"
-      :accept="accept"
-      class="file-picker-hidden"
-      aria-hidden="true"
-      tabindex="-1"
-      @change="onFileSelected"
-    />
   </div>
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+
+type PathKind = 'file' | 'folder'
 
 const props = defineProps({
   modelValue: {
@@ -36,10 +31,6 @@ const props = defineProps({
     type: String,
     default: '',
   },
-  accept: {
-    type: String,
-    default: '',
-  },
 })
 
 const emit = defineEmits<{
@@ -47,7 +38,16 @@ const emit = defineEmits<{
 }>()
 
 const inputId = computed(() => props.id)
-const filePickerInput = ref<HTMLInputElement | null>(null)
+
+// Browsers only give file names.
+const canBrowse = ref(false)
+
+const electronAPI = () =>
+  (window as any).electronAPI as { selectPath?: (kind: PathKind) => Promise<string | null> } | undefined
+
+onMounted(() => {
+  canBrowse.value = typeof electronAPI()?.selectPath === 'function'
+})
 
 const updateValue = (value: string) => {
   emit('update:modelValue', value)
@@ -58,37 +58,13 @@ const onInput = (event: Event) => {
   updateValue(target.value)
 }
 
-const onFileSelected = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  const file = target.files?.[0]
-  if (!file) {
-    return
+const browse = async (kind: PathKind) => {
+  try {
+    const selected = await electronAPI()?.selectPath?.(kind)
+    if (selected) updateValue(selected)
+  } catch (err) {
+    console.warn('FilepathInput: selectPath failed', err)
   }
-
-  const filePath = (file as any).path || file.webkitRelativePath || file.name
-  updateValue(filePath)
-
-  // Reset so the same file can be picked again if needed
-  target.value = ''
-}
-
-const openFilePicker = async () => {
-  if (window && 'showOpenFilePicker' in window) {
-    try {
-      const [handle] = await (window as any).showOpenFilePicker({
-        multiple: false,
-      })
-      if (handle) {
-        const pickedName = handle.name
-        updateValue(pickedName)
-        return
-      }
-    } catch (error) {
-      // user cancelled or unsupported; fallback to standard file input
-    }
-  }
-
-  filePickerInput.value?.click()
 }
 </script>
 
@@ -121,9 +97,5 @@ const openFilePicker = async () => {
 
 .browse-button:hover {
   background: var(--v-btn-background-hover, #ececec);
-}
-
-.file-picker-hidden {
-  display: none;
 }
 </style>

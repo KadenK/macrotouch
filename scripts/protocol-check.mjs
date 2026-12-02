@@ -1034,6 +1034,24 @@ async function main() {
     assert(/http/.test(result.error?.message ?? ''), `unexpected error: ${JSON.stringify(result.error)}`)
   })
 
+  await check('Open URL checks every URL before opening any', async () => {
+    const { c: editor } = await connected('editor')
+    const macro = {
+      ...makeMacro('Harness open URL list'),
+      actionId: 'core-system/openUrl',
+      parameters: { url: 'example.com, file:///etc/passwd' },
+    }
+    editor.send({ type: 'upsert-macro', macro })
+    await editor.next(isPatch)
+
+    const { c: controller } = await connected('controller')
+    const requestId = uid('request')
+    controller.send({ type: 'macro-trigger', requestId, macroId: macro.id })
+    const result = await controller.next((m) => m.type === 'action-result' && m.requestId === requestId)
+    assert(!result.ok, 'a list with a file: URL was opened')
+    assert(/file:/.test(result.error?.message ?? ''), `error does not name the bad URL: ${JSON.stringify(result.error)}`)
+  })
+
   await check('an oversized row is clamped to the declared columns (SC-06)', async () => {
     const { c } = await connected()
     const screen = makeScreen(1, 3)

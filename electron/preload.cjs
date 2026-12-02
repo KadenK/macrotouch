@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectExecutable: async () => {
     return ipcRenderer.invoke('dialog:selectExecutable')
   },
+  // kind is 'file' or 'folder'.
+  selectPath: (kind) => ipcRenderer.invoke('dialog:selectPath', kind),
   // Opens the MacroPad (the touch view) in its own window, or focuses the open one.
   openMacroPad: () => ipcRenderer.invoke('window:openMacroPad'),
   // Settings for the desktop app itself (tray icon, close behaviour)
