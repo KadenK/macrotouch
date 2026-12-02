@@ -226,7 +226,8 @@ macro in the way if each fits the other's place; otherwise the drop is refused a
 **MC-15 — Covered cells.** A cell covered by a larger macro cannot be given a new macro. Shrinking a
 screen under a resized macro draws it cut to the new grid; growing the screen again restores its size.
 
-**MC-16 — Readout macro (value face).** A macro whose action reports a `text` reading is drawn with
+**MC-16 — Readout macro (value face).** Step-by-step: [`testing-readouts.md`](testing-readouts.md).
+A macro whose action reports a `text` reading is drawn with
 the value face instead of the icon face, with no icon: the reading fills the cell and a tap still
 runs the action. Before the first reading arrives, and whenever it cannot be read, the cell shows
 `–` rather than going blank. **Text Size** `Fit to cell` shrinks longer values to fit on one line,
