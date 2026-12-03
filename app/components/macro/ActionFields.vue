@@ -9,6 +9,7 @@
         v-model="internalParameters[field.key]"
         :options="optionsFor(field)"
       />
+      <small v-if="field.hint" class="field-hint">{{ field.hint }}</small>
       <template v-if="field.dynamicOptions">
         <button type="button" @click="loadOptions(field.key, true)">Refresh</button>
         <small v-if="optionState[field.key]?.loading">Loading options…</small>
@@ -161,5 +162,11 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+.field-hint {
+  display: block;
+  margin-top: 0.25rem;
+  opacity: 0.7;
 }
 </style>
