@@ -225,12 +225,12 @@ export interface InstalledPlugin {
  * on a screen with a chosen action and a configured face; the action decides
  * which face, and the user configures it with its face settings.
  */
-export type StandardFaceId = 'icon' | 'value'
-export const STANDARD_FACES: readonly StandardFaceId[] = ['icon', 'value']
+export type StandardFaceId = 'icon' | 'value' | 'slider'
+export const STANDARD_FACES: readonly StandardFaceId[] = ['icon', 'value', 'slider']
 
-/** The standard face for an action's live state kind: a big value for text, else an icon. */
+/** The standard face for an action's live state kind: a big value for text, a slider for a range, else an icon. */
 export function defaultFaceId(kind?: 'toggle' | 'range' | 'text'): `core/${StandardFaceId}` {
-  return kind === 'text' ? 'core/value' : 'core/icon'
+  return kind === 'text' ? 'core/value' : kind === 'range' ? 'core/slider' : 'core/icon'
 }
 
 /**
@@ -243,9 +243,10 @@ export function defaultFaceId(kind?: 'toggle' | 'range' | 'text'): `core/${Stand
  * - `colors`: foreground and background colors.
  * - `stateIcons`: an icon and colors per live value (toggle actions).
  * - `text`: size, prefix and suffix of a shown value (saved in `Macro.faceSettings.text`).
+ * - `slider`: layout and display-only mode of a slider (saved in `Macro.faceSettings.slider`).
  */
-export type StandardFaceSetting = 'icon' | 'colors' | 'stateIcons' | 'text'
-export const STANDARD_FACE_SETTINGS: readonly StandardFaceSetting[] = ['icon', 'colors', 'stateIcons', 'text']
+export type StandardFaceSetting = 'icon' | 'colors' | 'stateIcons' | 'text' | 'slider'
+export const STANDARD_FACE_SETTINGS: readonly StandardFaceSetting[] = ['icon', 'colors', 'stateIcons', 'text', 'slider']
 
 /**
  * A plugin's own face setting: a custom element from its `ui.mjs`. It

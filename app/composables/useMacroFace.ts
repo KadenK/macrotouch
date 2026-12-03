@@ -11,7 +11,9 @@ import type {
   Icon,
   Macro,
 } from '~/../shared/types'
+import type { SliderLayout } from '~/../shared/types/action'
 import IconFace from '~/components/macro/faces/IconFace.vue'
+import SliderFace from '~/components/macro/faces/SliderFace.vue'
 import ValueFace from '~/components/macro/faces/ValueFace.vue'
 import PluginElement from '~/components/macro/PluginElement.vue'
 
@@ -81,6 +83,47 @@ export function textFaceSetting(macro: Pick<Macro, 'faceSettings'>): TextFaceSet
   return { size: saved.size ?? 'auto', prefix: saved.prefix ?? '', suffix: saved.suffix ?? '' }
 }
 
+/** The value of the `slider` face setting, used by the slider face. */
+export interface SliderFaceSetting {
+  /** `auto` picks by size and mode, see {@link resolveSliderLayout}. */
+  layout: 'auto' | SliderLayout
+  /** From the action: it is a meter, so the user can't change it. Not a user choice. */
+  readOnly: boolean
+  /** Circular only: where the macro's icon goes. */
+  iconSlot: 'bottom' | 'center'
+  /** Circular only: where the reading is written as a percentage, if anywhere. */
+  valueSlot: 'none' | 'bottom' | 'center'
+  /** The action's own preferred layout, copied from its state when the editor saved. The remote has no catalog. */
+  defaultLayout?: SliderLayout
+}
+export function sliderFaceSetting(macro: Pick<Macro, 'faceSettings'>): SliderFaceSetting {
+  const saved = (macro.faceSettings?.slider ?? {}) as Partial<SliderFaceSetting>
+  return {
+    layout: saved.layout ?? 'auto',
+    readOnly: saved.readOnly ?? false,
+    iconSlot: saved.iconSlot ?? 'bottom',
+    valueSlot: saved.valueSlot ?? 'none',
+    ...(saved.defaultLayout ? { defaultLayout: saved.defaultLayout } : {}),
+  }
+}
+
+/**
+ * The layout a slider is drawn with: the user's choice, else the action's
+ * default, else by shape. A square cell is circular to view and horizontal to
+ * use; a wide cell is horizontal and a tall one vertical.
+ */
+export function resolveSliderLayout(
+  setting: SliderFaceSetting,
+  span?: { rows: number; columns: number },
+): SliderLayout {
+  if (setting.layout !== 'auto') return setting.layout
+  if (setting.defaultLayout) return setting.defaultLayout
+  const { rows, columns } = span ?? { rows: 1, columns: 1 }
+  if (rows > columns) return 'vertical'
+  if (columns > rows) return 'horizontal'
+  return setting.readOnly ? 'circular' : 'horizontal'
+}
+
 export interface MacroFace {
   id: string
   label: string
@@ -91,6 +134,7 @@ export interface MacroFace {
 const standardFaces: MacroFace[] = [
   { id: 'core/icon', label: 'Icon', display: IconFace, settings: ['icon', 'colors', 'stateIcons'] },
   { id: 'core/value', label: 'Value', display: ValueFace, settings: ['colors', 'text'] },
+  { id: 'core/slider', label: 'Slider', display: SliderFace, settings: ['icon', 'colors', 'slider'] },
 ]
 const pluginFaces = shallowRef<MacroFace[]>([])
 
