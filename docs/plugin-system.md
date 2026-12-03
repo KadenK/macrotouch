@@ -281,6 +281,8 @@ An action can report a live value, so its macro shows what's happening (muted or
 - **`subscribe(parameters, emit, ctx)`** pushes instead: call `emit(value)` on every change and return a function that stops. Give `get` too, for the first value. `emit(value, appearance)` can also override the macro's look (`{ icon, iconColor, backgroundColor, label }`).
 - **`when`**: one action can report differently per parameter, e.g. `{ kind: 'toggle', when: { control: 'Mute' } }`. The first matching entry applies; none matching means no live state.
 - **`valueLabels` / `defaultIcons`** name each value and give a new macro its icons for each (toggle).
+- **`defaultLayout`** (`range`): `horizontal`, `vertical` or `circular`, the slider layout the action suits. The user can still pick another.
+- **`defaultIcon`** (`range`): the icon a new macro starts with. **`readOnly`** (`range`): a meter; the slider only shows the reading and the user can't change it.
 
 ## Faces
 
@@ -290,8 +292,11 @@ Without a `face`, an action gets the standard one for its live state:
 
 | Face | For | Face settings |
 |---|---|---|
-| Icon (`icon`) | No live state, `toggle`, `range` | Icon and colors; for a toggle, colors and an icon per state |
+| Icon (`icon`) | No live state, `toggle` | Icon and colors; for a toggle, colors and an icon per state |
 | Value (`value`) | `text` | Colors, and text size and what goes before/after the value |
+| Slider (`slider`) | `range` | Icon, colors and layout |
+
+The slider is horizontal, vertical or circular. Unless the user picks one, it is the action's `defaultLayout`, else by shape: a tall cell is vertical and a wide one horizontal; a square one is circular if the action is `readOnly` and horizontal otherwise. Dragging runs the action with `parameters.value` (0–1).
 
 An action can name a standard face (`face: 'icon'`) or one of its plugin's own (`face: 'gauge'`).
 

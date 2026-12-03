@@ -75,6 +75,7 @@ import IconSetting from './face-settings/IconSetting.vue'
 import ColorSetting from './face-settings/ColorSetting.vue'
 import StateIconSetting from './face-settings/StateIconSetting.vue'
 import TextSetting from './face-settings/TextSetting.vue'
+import SliderSetting from './face-settings/SliderSetting.vue'
 import PluginFaceSetting from './face-settings/PluginFaceSetting.vue'
 
 const GENERIC_ICON = 'ic:baseline-home'
@@ -149,7 +150,13 @@ const selectedFaceId = computed(() =>
       ? macro.value?.face
       : undefined,
 )
-const standardSettings = { icon: IconSetting, colors: ColorSetting, stateIcons: StateIconSetting, text: TextSetting }
+const standardSettings = {
+  icon: IconSetting,
+  colors: ColorSetting,
+  stateIcons: StateIconSetting,
+  text: TextSetting,
+  slider: SliderSetting,
+}
 /** The editor component for a face setting. */
 function faceSettingComponent(setting: FaceSetting) {
   return typeof setting === 'string' ? standardSettings[setting] : PluginFaceSetting

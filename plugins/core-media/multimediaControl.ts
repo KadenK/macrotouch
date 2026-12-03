@@ -1,6 +1,6 @@
 import { ActionType, defineAction, type ActionStateValue, type Parameters, type PluginContext } from '../../plugin-sdk'
 
-const options = ['PlayPause', 'NextTrack', 'PreviousTrack', 'VolumeUp', 'VolumeDown', 'Mute']
+const options = ['PlayPause', 'NextTrack', 'PreviousTrack', 'VolumeUp', 'VolumeDown', 'Mute', 'Volume']
 
 /** Run each command in turn until one succeeds. Resolves with its stdout, or `null` if all failed. */
 async function firstOutput(commands: string[], ctx: PluginContext): Promise<string | null> {
@@ -28,6 +28,27 @@ async function readMuted(_parameters: Parameters, ctx: PluginContext): Promise<A
   if (platform === 'darwin') {
     const out = await firstOutput(["osascript -e 'output muted of (get volume settings)'"], ctx)
     return out === null ? null : out.trim() === 'true'
+  }
+  return null
+}
+
+/** The output volume from 0 to 1, or `null` when it can't be read (always on Windows). */
+async function readVolume(_parameters: Parameters, ctx: PluginContext): Promise<ActionStateValue> {
+  const platform = ctx.platform
+  if (platform === 'linux') {
+    // "Volume: 0.28" or "Volume: 0.28 [MUTED]"
+    const wpctl = await firstOutput(['/usr/bin/wpctl get-volume @DEFAULT_AUDIO_SINK@'], ctx)
+    const wp = wpctl?.match(/Volume:\s*([\d.]+)/)
+    if (wp) return Math.min(1, Number(wp[1]))
+    // "Volume: front-left: 18350 /  28% / -33.20 dB, ..."
+    const pactl = await firstOutput(['/usr/bin/pactl get-sink-volume @DEFAULT_SINK@'], ctx)
+    const pa = pactl?.match(/(\d+)%/)
+    return pa ? Math.min(1, Number(pa[1]) / 100) : null
+  }
+  if (platform === 'darwin') {
+    const out = await firstOutput(["osascript -e 'output volume of (get volume settings)'"], ctx)
+    const percent = Number(out?.trim())
+    return out === null || Number.isNaN(percent) ? null : percent / 100
   }
   return null
 }
@@ -86,6 +107,12 @@ const action = defineAction({
       defaultIcons: { true: 'ic:baseline-pause', false: 'ic:baseline-play-arrow' },
       get: readPlaying,
     },
+    {
+      when: { control: 'Volume' },
+      kind: 'range',
+      defaultIcon: 'ic:baseline-volume-up',
+      get: readVolume,
+    },
   ],
   impl: {
     linux: (parameters, ctx) => execute(parameters, ctx, 'linux'),
@@ -104,6 +131,44 @@ const windowsMediaKeys: Record<string, number> = {
   mute: 0xad,
 }
 
+/** Set the output volume to `value`, from 0 to 1 (a slider's position). */
+async function setVolume(value: unknown, ctx: PluginContext, platform: 'linux' | 'darwin' | 'win32'): Promise<void> {
+  if (typeof value !== 'number' || Number.isNaN(value)) throw new Error('Volume needs a value from 0 to 1')
+  const level = Math.min(1, Math.max(0, value))
+  const percent = Math.round(level * 100)
+
+  if (platform === 'win32') {
+    // No way to set an absolute level without extra tools, so go to silence and
+    // step back up: each volume key moves 2%.
+    const key = (code: number, times: number) => `1..${times} | ForEach-Object { $s.SendKeys([char]${code}) }`
+    await ctx.spawn('powershell', [
+      '-NoProfile',
+      '-Command',
+      `$s = New-Object -ComObject WScript.Shell; ${key(windowsMediaKeys.volumedown!, 50)}; ${key(windowsMediaKeys.volumeup!, Math.round(percent / 2))}`,
+    ])
+    return
+  }
+
+  const commands =
+    platform === 'darwin'
+      ? [`osascript -e 'set volume output volume ${percent}'`]
+      : [
+          `/usr/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ ${level.toFixed(2)}`,
+          `/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ ${percent}%`,
+          `/usr/bin/amixer -D pulse sset Master ${percent}%`,
+          `/usr/bin/amixer sset Master ${percent}%`,
+        ]
+  for (const command of commands) {
+    try {
+      await ctx.exec(command)
+      return
+    } catch {
+      // Try the next command.
+    }
+  }
+  throw new Error('No media command succeeded for Volume')
+}
+
 async function execute(
   parameters: Parameters,
   ctx: PluginContext,
@@ -117,6 +182,8 @@ async function execute(
   let command: string
 
   const toLower = control.toLowerCase()
+
+  if (toLower === 'volume') return setVolume(parameters?.value, ctx, platform)
 
   if (platform === 'darwin') {
     switch (toLower) {
