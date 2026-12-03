@@ -32,6 +32,7 @@
       "launchApp": {},
       "shellCommand": {},
       "sendNotification": {},
+      "systemStats": {},
       "openUrl": {},
       "openPath": {},
       "setClipboard": {
