@@ -526,6 +526,21 @@ app.whenReady().then(async () => {
 
     return filePaths[0]
   })
+
+  // One dialog cannot pick both.
+  ipcMain.handle('dialog:selectPath', async (_event, kind) => {
+    const folder = kind === 'folder'
+    const { canceled, filePaths } = await dialog.showOpenDialog({
+      title: folder ? 'Select folder' : 'Select file',
+      properties: [folder ? 'openDirectory' : 'openFile'],
+    })
+
+    if (canceled || !filePaths || filePaths.length === 0) {
+      return null
+    }
+
+    return filePaths[0]
+  })
 })
 
 app.on('window-all-closed', () => {

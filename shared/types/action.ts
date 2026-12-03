@@ -16,6 +16,8 @@ export interface ActionField {
    * channels). The editor asks with `list-options`; `options` is then only a fallback.
    */
   dynamicOptions?: boolean
+  /** Help text shown under the field. */
+  hint?: string
 }
 
 /**
