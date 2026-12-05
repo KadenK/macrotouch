@@ -1,8 +1,18 @@
-import { HTTP_PORT, WEBSOCKET_PORT } from './shared/websocket'
+import { HTTP_PORT, WEBSOCKET_PORT } from './packages/shared/websocket'
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
+
+  // Application code lives in src/, and every generated file under .out/.
+  srcDir: 'src/app',
+  buildDir: '.out/nuxt',
+  nitro: {
+    output: { dir: '.out/output' },
+    // Nitro's dev key-value mount defaults to .data/kv at the root. Nothing here uses it.
+    devStorage: { data: { driver: 'fs', base: './.out/data/kv' } },
+  },
+
   devtools: { enabled: true },
   css: ['~/assets/css/theme.css'],
 
@@ -59,7 +69,7 @@ export default defineNuxtConfig({
     customCollections: [
       {
         prefix: 'mt',
-        dir: './app/assets/icons',
+        dir: './src/app/assets/icons',
       },
     ],
   },

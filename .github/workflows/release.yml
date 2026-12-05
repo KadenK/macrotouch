@@ -47,10 +47,12 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
 
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
+          cache: pnpm
 
       # rpm: needed for the .rpm target; wine: needed to build the Windows NSIS installer on Linux
       - name: Install packaging tools
@@ -59,12 +61,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y rpm wine wine32 wine64
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
 
-      - run: npm run build
+      - run: pnpm build
 
       - name: Package (AppImage, deb, rpm, NSIS)
-        run: npx electron-builder --linux --win --x64 --publish never
+        run: pnpm exec electron-builder --linux --win --x64 --publish never
         env:
           NODE_ENV: production
 
@@ -73,10 +75,10 @@ jobs:
           name: packages-linux-windows
           if-no-files-found: error
           path: |
-            dist-electron/*.AppImage
-            dist-electron/*.deb
-            dist-electron/*.rpm
-            dist-electron/*.exe
+            .out/electron/*.AppImage
+            .out/electron/*.deb
+            .out/electron/*.rpm
+            .out/electron/*.exe
 
   macos:
     name: macOS packages
@@ -87,17 +89,19 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
 
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
+          cache: pnpm
 
-      - run: npm ci
+      - run: pnpm install --frozen-lockfile
 
-      - run: npm run build
+      - run: pnpm build
 
       - name: Package (dmg, x64 + arm64)
-        run: npx electron-builder --mac --x64 --arm64 --publish never
+        run: pnpm exec electron-builder --mac --x64 --arm64 --publish never
         env:
           NODE_ENV: production
 
@@ -105,7 +109,7 @@ jobs:
         with:
           name: packages-macos
           if-no-files-found: error
-          path: dist-electron/*.dmg
+          path: .out/electron/*.dmg
 
   release:
     name: Draft release

@@ -1,0 +1,13 @@
+// Declaration build for the published package. `rootDir` is `packages/` because
+// the SDK re-exports types from ../shared, which ship inside dist/types too.
+{
+  "extends": "../../tsconfig.protocol.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "..",
+    "outDir": "dist/types"
+  },
+  "include": ["index.ts"]
+}

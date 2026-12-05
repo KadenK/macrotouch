@@ -1,0 +1,33 @@
+{
+  "name": "@macrotouch/plugin-sdk",
+  "version": "0.1.0",
+  "description": "Types and helpers for writing MacroTouch plugins",
+  "license": "GPL-3.0-or-later",
+  "homepage": "https://github.com/KadenK/macrotouch/blob/master/docs/plugins.md",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KadenK/macrotouch.git",
+    "directory": "packages/plugin-sdk"
+  },
+  "bugs": {
+    "url": "https://github.com/KadenK/macrotouch/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/types/plugin-sdk/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/plugin-sdk/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

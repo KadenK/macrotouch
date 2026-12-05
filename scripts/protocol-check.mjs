@@ -15,7 +15,7 @@
  *
  * Run against a server started with an isolated data directory:
  *
- *   MACROTOUCH_DATA_DIR=/tmp/mt-test npm run build:master && npm run start:master
+ *   MACROTOUCH_DATA_DIR=/tmp/mt-test pnpm build:master && pnpm start:master
  *   MACROTOUCH_DATA_DIR=/tmp/mt-test node scripts/protocol-check.mjs
  *
  * Exits non-zero if any check fails.
@@ -822,7 +822,7 @@ async function main() {
       })
     })
     // Windows can't spawn .bin shims.
-    const child = spawn(process.execPath, ['--import', 'tsx', 'master-server/protocol-fixture.ts'], {
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/master-server/protocol-fixture.ts'], {
       env: { ...process.env, MACROTOUCH_DATA_DIR: dir, WS_PORT: String(port) },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -1435,7 +1435,7 @@ async function imageChecks() {
     MACROTOUCH_DATA_DIR: dir,
     MACROTOUCH_HTTP_PORT: String(port),
   }
-  const child = spawn('node_modules/.bin/tsx', ['master-server/image-fixture.ts'], {
+  const child = spawn('node_modules/.bin/tsx', ['src/master-server/image-fixture.ts'], {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -1783,7 +1783,7 @@ async function imageChecks() {
       const old = await ok(await bake(used.id, { rows: 1, columns: 1 }, centre))
       const current = await ok(await bake(used.id, { rows: 1, columns: 1 }, { x: 0.2, y: 0.5, zoom: 1 }))
       const out = await new Promise((resolve, reject) => {
-        const gc = spawn('node_modules/.bin/tsx', ['master-server/image-fixture.ts'], {
+        const gc = spawn('node_modules/.bin/tsx', ['src/master-server/image-fixture.ts'], {
           env: {
             ...env,
             MODE: 'gc',
@@ -1806,7 +1806,7 @@ async function imageChecks() {
 
     await check('files younger than the grace period survive cleanup', async () => {
       const fresh = await ok(await upload(png, 'image/png'))
-      const gc = spawn('node_modules/.bin/tsx', ['master-server/image-fixture.ts'], {
+      const gc = spawn('node_modules/.bin/tsx', ['src/master-server/image-fixture.ts'], {
         env: { ...env, MODE: 'gc', IMAGE_GC_GRACE_MS: String(10 * 60 * 1000) },
         stdio: ['ignore', 'pipe', 'inherit'],
       })

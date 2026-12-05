@@ -7,11 +7,11 @@
  * It covers the checklist items a browser can reach: ST, SC, MC, SE, PA and RT.
  * The wire-level items live in `protocol-check.mjs`; the two are complementary.
  *
- * Build first, then run it — it finds the binary under dist-electron/ and uses
+ * Build first, then run it — it finds the binary under .out/electron/ and uses
  * a throwaway data directory, so your own ~/.macroTouch is never touched:
  *
- *   npm run dist
- *   npm run test:ui
+ *   pnpm dist
+ *   pnpm test:ui
  *
  * APP_BIN and DATA_DIR override either default if you need them to.
  *
@@ -28,7 +28,7 @@ const BASE = 'http://127.0.0.1:4321'
 
 /** The packaged binary, wherever electron-builder put it for this platform. */
 function findApp() {
-  const out = 'dist-electron'
+  const out = '.out/electron'
   if (!fs.existsSync(out)) return null
   const candidates = []
   for (const dir of fs.readdirSync(out)) {
@@ -58,13 +58,13 @@ function portFree(port) {
 
 const APP = process.env.APP_BIN || findApp()
 if (!APP) {
-  console.error('No packaged app found under dist-electron/. Run `npm run dist` first, or set APP_BIN.')
+  console.error('No packaged app found under .out/electron/. Run `pnpm dist` first, or set APP_BIN.')
   process.exit(2)
 }
 for (const port of [4321, 4322]) {
   if (!(await portFree(port))) {
     console.error(`Something is already listening on ${port}. Quit any running MacroTouch or master first:`)
-    console.error('  pkill -f "MacroTouch.app/Contents/MacOS/MacroTouch"; pkill -f dist-master/index.mjs')
+    console.error('  pkill -f "MacroTouch.app/Contents/MacOS/MacroTouch"; pkill -f .out/master/index.mjs')
     process.exit(2)
   }
 }

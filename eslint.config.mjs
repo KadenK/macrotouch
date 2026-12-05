@@ -1,5 +1,5 @@
 // @ts-check
-import withNuxt from './.nuxt/eslint.config.mjs'
+import withNuxt from './.out/nuxt/eslint.config.mjs'
 import prettierConfig from 'eslint-config-prettier'
 import prettierPlugin from 'eslint-plugin-prettier'
 
@@ -23,7 +23,7 @@ export default withNuxt(
   },
   prettierConfig,
   {
-    ignores: ['node_modules/**', 'dist/**', '.nuxt/**', '.output/**', 'build/**'],
+    ignores: ['node_modules/**', '.out/**', '.nuxt/**', 'packages/plugin-sdk/dist/**'],
   },
 ).override('nuxt/vue/rules', {
   rules: {

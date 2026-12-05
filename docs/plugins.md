@@ -1,30 +1,76 @@
 # Developing plugins
 
-This guide builds and installs the copyable example in [`examples/hello-package`](../examples/hello-package).
+A plugin is an ordinary package: a `package.json` whose `macrotouch` field is the manifest, and a bundled `server.mjs` entry file. This guide builds one from scratch and installs it. For the full action, checks, settings, live-state and face reference, see [`docs/plugin-system.md`](plugin-system.md). For working code, read the built-in plugins in [`packages/plugins/core-*`](../packages/plugins); they use the same API as yours.
 
-## Build the example
+## Build a plugin
 
-The example is an ordinary package: its manifest is `package.json`, its source is `src/index.ts`, and its manifest points at the bundled `server.mjs` entry file.
-
-From the repository root:
+Create a folder and add the SDK and a bundler:
 
 ```sh
-cd examples/hello-package
-npm install
-npm run build
+mkdir hello-package && cd hello-package
+pnpm init
+pnpm add -D @macrotouch/plugin-sdk esbuild typescript
 ```
 
-`npm run build` bundles the source into `server.mjs`. The package that MacroTouch loads must contain these files at its root:
+Set up `package.json`. The manifest declares the plugin's id, label and actions; the code for them lives in the entry file:
+
+```json
+{
+  "name": "macrotouch-plugin-hello-package",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=node --outfile=server.mjs"
+  },
+  "macrotouch": {
+    "id": "hello-package",
+    "label": "Hello package",
+    "icon": "ic:baseline-waving-hand",
+    "apiVersion": 1,
+    "server": "server.mjs",
+    "actions": {
+      "hello": { "description": "Log a greeting on the action server" }
+    }
+  }
+}
+```
+
+Write the entry file, `src/index.ts`. It default-exports the plugin module:
+
+```ts
+import { ActionType, definePlugin } from '@macrotouch/plugin-sdk'
+
+export default definePlugin({
+  actions: [
+    {
+      id: 'hello',
+      label: 'Say hello',
+      icon: 'ic:baseline-chat',
+      actionFields: [{ key: 'name', label: 'Name', type: ActionType.String }],
+      execute: (parameters, ctx) => {
+        const name = String(parameters?.name ?? '').trim() || 'world'
+        ctx.log.log(`Hello, ${name}!`)
+      },
+    },
+  ],
+})
+```
+
+The SDK's types need `"moduleResolution": "Bundler"` in your `tsconfig.json`. Then build:
+
+```sh
+pnpm build
+```
+
+`pnpm build` bundles the source, and the SDK with it, into `server.mjs`. The package that MacroTouch loads must contain these files at its root:
 
 ```text
 package.json
 server.mjs
 ```
 
-The build creates two actions:
-
-- **Say hello** is stateless. It accepts a name and writes a greeting to the Action Server log.
-- **Toggle hello state** is stateful. It changes an in-memory boolean and publishes a `toggle` live state, so the macro can show On or Off and refresh while a screen is open.
+For stateful actions (a toggle that shows On or Off, a value that refreshes while a screen is open), see `states` in [`plugin-system.md`](plugin-system.md), or `packages/plugins/core-media` for a worked example with live state.
 
 ## Install it
 
@@ -38,23 +84,23 @@ Copy the package directory, including the generated `server.mjs`, into the plugi
 
 The default data directory is `~/.macroTouch` on every platform. If `XDG_DATA_HOME` is set, MacroTouch uses that directory; if `MACROTOUCH_DATA_DIR` is set, it takes precedence over both.
 
-If MacroTouch was started with `MACROTOUCH_DATA_DIR`, use that directory instead. Do not copy `node_modules`; the entry file is bundled so the installed package has no runtime dependency on the example's build directory.
+If MacroTouch was started with `MACROTOUCH_DATA_DIR`, use that directory instead. Do not copy `node_modules`; the entry file is bundled so the installed package has no runtime dependency on your build directory.
 
-Restart MacroTouch after copying the package. On a paired phone, open the action picker, find the **Hello package** group, and add **Say hello** or **Toggle hello state** to a macro. The action runs on the computer's Action Server, not on the phone.
+Restart MacroTouch after copying the package. On a paired phone, open the action picker, find the **Hello package** group, and add **Say hello** to a macro. The action runs on the computer's Action Server, not on the phone.
 
 ## If the package does not load
 
-Start MacroTouch from a terminal and leave that terminal open while restarting it. The Action Server's stdout and stderr are forwarded with an `[action-server]` prefix. For a direct diagnostic run, start the Action Server from the repository with the same data directory:
+Start MacroTouch from a terminal and leave that terminal open while restarting it. The Action Server's stdout and stderr are forwarded with an `[action-server]` prefix. For a direct diagnostic run, start the Action Server from a MacroTouch checkout (after `pnpm build`) with the same data directory:
 
 ```sh
-MACROTOUCH_DATA_DIR="<data dir>" npm run start:action
+MACROTOUCH_DATA_DIR="<data dir>" pnpm start:action
 ```
 
 On PowerShell, use:
 
 ```powershell
 $env:MACROTOUCH_DATA_DIR = '<data dir>'
-npm run start:action
+pnpm start:action
 ```
 
 Read the first plugin error after startup. A package that fails validation is rejected before its code runs. A package with a valid manifest but a broken `server.mjs` is shown as a plugin error; the import error in the Action Server output identifies the source line or missing export. If the desktop app was launched from a shortcut, its Action Server output is not visible in that shortcut; launch it from a terminal for this diagnostic.

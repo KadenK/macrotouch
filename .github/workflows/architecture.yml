@@ -23,16 +23,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
+          cache: pnpm
 
-      - run: npm ci --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - run: npx likec4 validate docs/architecture
+      - run: pnpm exec likec4 validate docs/architecture
 
-      - run: npx likec4 build docs/architecture -o _site/docs/diagrams --base /${{ github.event.repository.name }}/docs/diagrams/ --use-hash-history
+      - run: pnpm exec likec4 build docs/architecture -o _site/docs/diagrams --base /${{ github.event.repository.name }}/docs/diagrams/ --use-hash-history
 
       # Placeholder root until there is a real site
       - run: echo '<meta http-equiv="refresh" content="0; url=docs/diagrams/">' > _site/index.html

@@ -21,18 +21,18 @@ of the server into Master Server / Action Server / Electron App.
   The reference baseline is
   [`2026-10-19-master-93e0004.md`](baseline-runs/2026-10-19-master-93e0004.md).
 - The items that round-trip through the websocket are also covered automatically by
-  `npm run test:protocol`. See [`testing-mac-40.md`](testing-mac-40.md) for how to run it and for
+  `pnpm test:protocol`. See [`testing-mac-40.md`](testing-mac-40.md) for how to run it and for
   the manual pass it does not replace.
 
 ## Environment under test
 
 | Thing | Value | Notes |
 | --- | --- | --- |
-| Web apps | port `4321` | Served by the master server (`dist-master`); in dev, `nuxt dev` binds `4321` and the master's HTTP API moves to `4323`. Electron probes `/api/ip` and starts the master if nothing answers |
+| Web apps | port `4321` | Served by the master server (`.out/master`); in dev, `nuxt dev` binds `4321` and the master's HTTP API moves to `4323`. Electron probes `/api/ip` and starts the master if nothing answers |
 | WebSocket server | port `4322` | overridable via `WS_PORT` / `NUXT_WS_PORT` |
 | State file | `~/.macroTouch/state.json` | overridable via `MACROTOUCH_DATA_DIR`, else `XDG_DATA_HOME` |
 | Pairing token | `~/.macroTouch/pairing.json` | same directory as the state file. Minted on first run by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement) |
-| Launch modes | `npm run dev` (browser only, starts Nuxt and the master), `npm run dev:electron`, `npm run electron:preview`, packaged `npm run dist` | Several items behave differently with and without the Electron shell — each says which |
+| Launch modes | `pnpm dev` (browser only, starts Nuxt and the master), `pnpm dev:electron`, `pnpm electron:preview`, packaged `pnpm dist` | Several items behave differently with and without the Electron shell — each says which |
 
 A full baseline needs **two passes**: once against an existing `state.json`, and once with
 `MACROTOUCH_DATA_DIR` pointed at an empty directory, because first-run behavior is its own path.
@@ -285,8 +285,8 @@ recorded at the time in [`baseline-runs/2026-10-22-mac-42.md`](baseline-runs/202
 Changed again by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement), which closed that gap with the pairing token.
 Note the boundary is now the token, not the role: a device holding a valid token may still open
 `/home`. Restricting a paired phone to `/screen` is not something either ticket claims.
-⚠ Check this against a built master (`npm run build && npm run start:master`, or a packaged app).
-Under `npm run dev` the pages come from `nuxt dev` on 4321 while the master's HTTP sits on 4323, so
+⚠ Check this against a built master (`pnpm build && pnpm start:master`, or a packaged app).
+Under `pnpm dev` the pages come from `nuxt dev` on 4321 while the master's HTTP sits on 4323, so
 nothing gates them and every route loads from any device. The websocket gate (PA-13) applies in
 every mode; only the page gate is absent in dev.
 
@@ -318,7 +318,7 @@ editor send `regenerate-token`. `pairing.json` changes, the phone is disconnecte
 token is refused on the next attempt. Local clients stay connected throughout, and a remote client
 cannot trigger the regeneration. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement); driven from **Settings → Pairing → Regenerate**
 since [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone), which also confirms it on the page once the master hands back the new token.
-~~⚠ There is no UI for this yet.~~ Exercised by `npm run test:protocol`.
+~~⚠ There is no UI for this yet.~~ Exercised by `pnpm test:protocol`.
 
 **PA-15 — Page assets stay open.** A remote request for a bundled script or stylesheet succeeds
 without a token; only pages (`/screen`, `/home`, anything with no extension or ending `.html`) are
@@ -423,7 +423,7 @@ non-`.app` path is run as a raw binary. On Windows a path launches via `start`. 
 
 **AC-04 — Send Notification.** An OS notification appears with the given title and message,
 defaulting the title to `MacroTouch` when blank, with or without the Electron shell (including
-plain `npm run dev`). If the OS refuses it, the failure is logged as an error.
+plain `pnpm dev`). If the OS refuses it, the failure is logged as an error.
 
 **AC-05 — Key Combo.** Capture a combo (e.g. `cmd+c` / `ctrl+c`), trigger it, and confirm the
 receiving app saw the keystroke. Modifier aliases (`ctrl`/`control`, `cmd`/`command`/`meta`/`win`,
@@ -532,7 +532,7 @@ happens there either way. Persistence is covered by `test:ui`; the vibration its
 
 ## I. Electron shell (`EL`)
 
-**EL-01 — App launches.** `npm run dev:electron` (dev) and `npm run electron:preview` (production
+**EL-01 — App launches.** `pnpm dev:electron` (dev) and `pnpm electron:preview` (production
 build) both open a window on the editor, after the master server is up.
 
 **EL-02 — Single instance.** Launching a second copy focuses and restores the existing window
@@ -549,7 +549,7 @@ Electron window.
 listening and AC-04 produces a real OS notification.~~ Removed by MAC-11: notifications no longer
 go through Electron; AC-04 covers them.
 
-**EL-06 — Packaged build.** `npm run dist` produces an artifact in `dist-electron/` that launches
+**EL-06 — Packaged build.** `pnpm dist` produces an artifact in `.out/electron/` that launches
 and passes ST-03, PA-06 and one action end to end.
 
 ---

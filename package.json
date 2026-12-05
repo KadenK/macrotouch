@@ -13,24 +13,26 @@
   "bugs": {
     "url": "https://github.com/KadenK/macrotouch/issues"
   },
-  "main": "electron/main.cjs",
+  "main": "src/electron/main.cjs",
+  "packageManager": "pnpm@12.6.0",
   "scripts": {
-    "dev": "concurrently -k -n ui,master \"cross-env MASTER_HTTP_PORT=4323 nuxt dev\" \"cross-env MACROTOUCH_HTTP_PORT=4323 MACROTOUCH_ACTION_ENTRY=action-server/index.ts tsx watch --include action-server master-server/index.ts\"",
-    "dev:electron": "concurrently -k -n ui,master,electron \"cross-env MASTER_HTTP_PORT=4323 nuxt dev\" \"cross-env MACROTOUCH_HTTP_PORT=4323 MACROTOUCH_ACTION_ENTRY=action-server/index.ts tsx watch --include action-server master-server/index.ts\" \"wait-on http://localhost:4321 && cross-env NODE_ENV=development MACROTOUCH_HTTP_PORT=4323 electron .\"",
-    "build": "npm run generate && npm run build:master && npm run build:action",
-    "generate": "nuxt generate",
-    "preview": "npm run start:master",
+    "dev": "concurrently -k -n ui,master \"cross-env MASTER_HTTP_PORT=4323 nuxt dev\" \"cross-env MACROTOUCH_HTTP_PORT=4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server src/master-server/index.ts\"",
+    "dev:electron": "concurrently -k -n ui,master,electron \"cross-env MASTER_HTTP_PORT=4323 nuxt dev\" \"cross-env MACROTOUCH_HTTP_PORT=4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server src/master-server/index.ts\" \"wait-on http://localhost:4321 && cross-env NODE_ENV=development MACROTOUCH_HTTP_PORT=4323 electron .\"",
+    "build": "pnpm generate && pnpm build:master && pnpm build:action",
+    "generate": "nuxt generate && node scripts/rm-dist-link.mjs",
+    "preview": "pnpm start:master",
     "postinstall": "nuxt prepare",
-    "electron:preview": "npm run build && cross-env NODE_ENV=production electron .",
-    "dist": "npm run build && cross-env NODE_ENV=production electron-builder",
-    "dist:wine": "npm run build && cross-env NODE_ENV=production electron-builder --win nsis --x64",
+    "electron:preview": "pnpm build && cross-env NODE_ENV=production electron .",
+    "dist": "pnpm build && cross-env NODE_ENV=production electron-builder",
+    "dist:wine": "pnpm build && cross-env NODE_ENV=production electron-builder --win nsis --x64",
     "docs": "likec4 start docs/architecture",
     "test:protocol": "node scripts/protocol-check.mjs",
     "test:ui": "node scripts/ui-check.mjs",
-    "build:master": "esbuild master-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-master/index.mjs --external:ws --external:sharp --external:svgo",
-    "build:action": "esbuild action-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-action/index.mjs --external:ws --external:node-notifier",
-    "start:master": "node dist-master/index.mjs",
-    "start:action": "node dist-action/index.mjs",
+    "build:master": "esbuild src/master-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/master/index.mjs --external:ws --external:sharp --external:svgo",
+    "build:action": "esbuild src/action-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/action/index.mjs --external:ws --external:node-notifier",
+    "build:sdk": "node scripts/build-sdk.mjs",
+    "start:master": "node .out/master/index.mjs",
+    "start:action": "node .out/action/index.mjs",
     "typecheck:protocol": "tsc -p tsconfig.protocol.json"
   },
   "dependencies": {
@@ -79,16 +81,16 @@
     ],
     "appId": "com.macrotouch.app",
     "productName": "MacroTouch",
-    "icon": "images/macrotouch-logo-512.png",
+    "icon": "src/assets/macrotouch-logo-512.png",
     "directories": {
-      "output": "dist-electron"
+      "output": ".out/electron"
     },
     "files": [
-      "electron/**/*",
-      "images/**/*",
-      "dist-master/**/*",
-      "dist-action/**/*",
-      ".output/public/**/*"
+      "src/electron/**/*",
+      "src/assets/**/*",
+      ".out/master/**/*",
+      ".out/action/**/*",
+      ".out/output/public/**/*"
     ],
     "linux": {
       "target": [

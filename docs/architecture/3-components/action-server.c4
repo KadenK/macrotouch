@@ -3,42 +3,42 @@ model {
   extend macrotouch.action {
     masterLink = service 'MasterConnection' {
       description 'Connects to the master server and passes messages both ways'
-      technology 'action-server/master-link.ts'
+      technology 'src/action-server/master-link.ts'
     }
 
     pluginHost = service 'PluginHost' {
       description 'Keeps this computer\'s plugin copies matching the master, loads them, and starts and stops them'
-      technology 'action-server/plugin-host.ts'
+      technology 'src/action-server/plugin-host.ts'
     }
 
     checks = module 'CompatibilityChecks' {
       description 'Checks whether this computer can run a plugin or action, now and in general, using the checks the plugin declares'
-      technology 'action-server/checks.ts'
+      technology 'src/action-server/checks.ts'
     }
 
     pluginSettings = service 'PluginSettings' {
       description 'Keeps each plugin\'s settings and secrets for this computer'
-      technology 'action-server/plugin-settings.ts'
+      technology 'src/action-server/plugin-settings.ts'
     }
 
     catalog = service 'ActionCatalog' {
       description 'Lists the actions of every loaded plugin, and whether each can run on this computer'
-      technology 'action-server/catalog.ts'
+      technology 'src/action-server/catalog.ts'
     }
 
     runner = service 'ActionRunner' {
       description 'Runs an action using its version for this OS and returns the result'
-      technology 'action-server/runner.ts'
+      technology 'src/action-server/runner.ts'
     }
 
     monitor = service 'StateMonitor' {
       description 'Reads or subscribes to the live state of on-screen actions and reports changes'
-      technology 'action-server/monitor.ts'
+      technology 'src/action-server/monitor.ts'
     }
 
     credential = service 'Credential' {
       description 'Keeps this action server\'s secret, or trades a one-time enrollment token for one'
-      technology 'action-server/credential.ts'
+      technology 'src/action-server/credential.ts'
     }
 
     actions = module 'Actions' {

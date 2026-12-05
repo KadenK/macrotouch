@@ -11,7 +11,7 @@ point of the feature.
 ## Before you start
 
 ```bash
-MACROTOUCH_DATA_DIR=/tmp/readout-test npm run electron:preview
+MACROTOUCH_DATA_DIR=/tmp/readout-test pnpm electron:preview
 ```
 
 That builds and then launches the packaged-style app. The `MACROTOUCH_DATA_DIR` matters: it keeps
@@ -22,8 +22,8 @@ The automated checks cover the wire format but none of the drawing, so they do n
 steps below. They need a master running first, in a second terminal:
 
 ```bash
-MACROTOUCH_DATA_DIR=/tmp/protocol-test npm run build:master && npm run start:master
-MACROTOUCH_DATA_DIR=/tmp/protocol-test npm run test:protocol   # expect 76/76
+MACROTOUCH_DATA_DIR=/tmp/protocol-test pnpm build:master && pnpm start:master
+MACROTOUCH_DATA_DIR=/tmp/protocol-test pnpm test:protocol   # expect 76/76
 ```
 
 ---

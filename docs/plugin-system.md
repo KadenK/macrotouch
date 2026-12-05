@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds actions to MacroTouch, and optionally new faces for the macros that use them. Everything in the action picker comes from a plugin: the built-in Keyboard, Media and System sets are plugins in `plugins/core-*`, loaded the same way as yours.
+A plugin adds actions to MacroTouch, and optionally new faces for the macros that use them. Everything in the action picker comes from a plugin: the built-in Keyboard, Media and System sets are plugins in `packages/plugins/core-*`, loaded the same way as yours.
 
 - [Using plugins](#using-plugins)
 - [Writing a plugin](#writing-a-plugin)
@@ -72,7 +72,7 @@ export default {
 
 Install the folder, and "Say hello" appears in the action picker under **Hello**. Its full id is `hello/greet`.
 
-The type definitions are in `plugin-sdk/index.ts`; `definePlugin()` and `defineAction()` there only add types, so a plain object works too.
+The type definitions are in the `@macrotouch/plugin-sdk` package (source: `packages/plugin-sdk/index.ts`); `definePlugin()` and `defineAction()` there only add types, so a plain object works too. Install it with `pnpm add -D @macrotouch/plugin-sdk`.
 
 ### The manifest
 
@@ -213,7 +213,7 @@ Combine with `anyOf`, `allOf` and `not`. Every check takes `message` and `hint`,
 
 - **Per-OS values:** any `name` or `path` can be `{ "linux": ..., "darwin": ..., "win32": ..., "default": ... }`. A check with no entry for the current OS passes. A list of names or paths passes if any one does.
 - **Variables:** `${home}`, `${env:NAME}`, `${platform}`, `${arch}`, `${dataDir}`, `${setting:KEY}`.
-- **In code:** when a template can't express it, add `check(ctx)` (like `requires`) or `isReady(ctx)` (like `ready`) to the module or an action. Return `{ status: 'available' }`, or `{ status: 'not-ready', message, hint }`; `plugin-sdk` has `ok()`, `notReady()` and `missing()` helpers.
+- **In code:** when a template can't express it, add `check(ctx)` (like `requires`) or `isReady(ctx)` (like `ready`) to the module or an action. Return `{ status: 'available' }`, or `{ status: 'not-ready', message, hint }`; `@macrotouch/plugin-sdk` has `ok()`, `notReady()` and `missing()` helpers.
 
 ## Settings and secrets
 
@@ -406,7 +406,7 @@ Removing a plugin deletes all of these. An action server that was offline at the
 
 ### Built-in plugins
 
-`plugins/core-keyboard`, `plugins/core-media` and `plugins/core-system` use the same API (in TypeScript, bundled with the app) and are good examples, including per-OS `impl`, `command` checks and live state. Their ids start with `core-`, which installed plugins can't use.
+`packages/plugins/core-keyboard`, `packages/plugins/core-media` and `packages/plugins/core-system` use the same API (in TypeScript, bundled with the app) and are good examples, including per-OS `impl`, `command` checks and live state. Their ids start with `core-`, which installed plugins can't use.
 
 ### Protocol messages
 

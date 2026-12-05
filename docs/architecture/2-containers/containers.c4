@@ -33,7 +33,7 @@ model {
 
     pluginCopies = datastore 'Plugin Copies' {
       description 'The plugins this action server runs: built-in ones plus its copy of each installed one'
-      technology 'plugins/core-*, action server data folder'
+      technology 'packages/plugins/core-*, action server data folder'
     }
 
     pluginSecrets = datastore 'Plugin Secrets' {

@@ -19,44 +19,42 @@ The Nuxt app provides the editor, pairing page, settings, and runtime screen. A 
 
 ## Run Locally
 
-Install dependencies with your package manager of choice:
+Install dependencies with [pnpm](https://pnpm.io) (the repo is pinned to it through `packageManager`):
 
 ```bash
-npm install
 pnpm install
-yarn install
-bun install
 ```
 
 Start the Nuxt dev server (UI, with hot reload) and the master server together:
 
 ```bash
-npm run dev
+pnpm dev
 ```
 
 If you want the desktop shell during development, run the Electron dev workflow instead:
 
 ```bash
-npm run dev:electron
+pnpm dev:electron
 ```
 
 The web apps run on the Nuxt dev port `4321`. The master server is a separate process: its websocket is on `4322` and its HTTP API on `4323` in dev. In production the master serves the built web apps itself on `4321`.
 
 ## Scripts
 
-- `npm run dev` - start the Nuxt dev server and the master server.
-- `npm run dev:electron` - start both and launch Electron against the dev server.
-- `npm run build` - generate the web apps and bundle the master server (`dist-master/`).
-- `npm run build:master` - bundle only the master server.
-- `npm run build:action` - bundle the action server (`dist-action/`).
-- `npm run start:master` - run the bundled master server on its own.
-- `npm run start:action` - run the bundled action server on its own.
-- `npm run generate` - generate the static web apps into `.output/public`.
-- `npm run preview` - preview the production Nuxt build locally.
-- `npm run electron:preview` - build the app and open it in Electron.
-- `npm run dist` - build and package the desktop application.
-- `npm run typecheck:protocol` - typecheck `shared/` and `types/` with no Nuxt context.
-- `npm run test:protocol` - run the websocket protocol harness against a running dev server.
+- `pnpm dev` - start the Nuxt dev server and the master server.
+- `pnpm dev:electron` - start both and launch Electron against the dev server.
+- `pnpm build` - generate the web apps and bundle the master server (`.out/master/`).
+- `pnpm build:master` - bundle only the master server.
+- `pnpm build:action` - bundle the action server (`.out/action/`).
+- `pnpm start:master` - run the bundled master server on its own.
+- `pnpm start:action` - run the bundled action server on its own.
+- `pnpm generate` - generate the static web apps into `.out/output/public`.
+- `pnpm preview` - preview the production Nuxt build locally.
+- `pnpm electron:preview` - build the app and open it in Electron.
+- `pnpm dist` - build and package the desktop application.
+- `pnpm typecheck:protocol` - typecheck `packages/` and the servers with no Nuxt context.
+- `pnpm build:sdk` - build the plugin SDK (`packages/plugin-sdk/dist/`).
+- `pnpm test:protocol` - run the websocket protocol harness against a running dev server.
 
 ## Testing
 
@@ -68,7 +66,7 @@ The websocket protocol has an automated harness — start a dev server, then:
 
 ```bash
 export MACROTOUCH_DATA_DIR=/tmp/mt-test   # keeps the run away from your real state
-npm run test:protocol
+pnpm test:protocol
 ```
 
 [`docs/testing-mac-40.md`](docs/testing-mac-40.md) is the full procedure, covering both the harness
@@ -76,7 +74,7 @@ and the manual pass it cannot replace.
 
 ## Desktop Packaging
 
-`npm run dist` uses `electron-builder` and writes artifacts to `dist-electron/`.
+`pnpm dist` uses `electron-builder` and writes artifacts to `.out/electron/`.
 
 On Linux, packaging may require a local native toolchain because `electron-builder` rebuilds native dependencies such as `@parcel/watcher`. Install the build tools your distro expects before packaging.
 
@@ -97,14 +95,17 @@ If packaging still fails, confirm that the local Nuxt and Electron runtime can s
 
 ## Project Structure
 
-- `app/pages/` - application routes for home, connect, settings, and runtime screens.
-- `app/components/` - screen, macro, input, and modal components.
-- `app/stores/` - Pinia state for macros, screens, and settings.
-- `master-server/` - the standalone master server: websocket gateway, state store and file, and static web server; it starts the action server.
-- `action-server/` - the process that connects to the master over websocket and runs macro actions.
-- `electron/` - Electron main and preload entry points. Electron starts the master server if it is not already running.
-- `shared/` - protocol, domain types (`shared/types/`), and platform helpers used by every process.
+Application code is in `src/`, workspace packages in `packages/`, and every generated file in `.out/` (gitignored).
 
+- `src/app/` - the Nuxt UI: `pages/` (home, connect, settings, runtime screens), `components/`, and `stores/` (Pinia state for macros, screens, and settings).
+- `src/master-server/` - the standalone master server: websocket gateway, state store and file, and static web server; it starts the action server.
+- `src/action-server/` - the process that connects to the master over websocket and runs macro actions.
+- `src/electron/` - Electron main and preload entry points. Electron starts the master server if it is not already running.
+- `src/assets/` - the logo and the Electron app icon.
+- `packages/shared/` - protocol, domain types (`types/`), and platform helpers used by every process. Private.
+- `packages/plugin-sdk/` - `@macrotouch/plugin-sdk`, the published package for plugin authors.
+- `packages/plugins/` - the built-in plugins (`core-keyboard`, `core-media`, `core-system`), which double as examples; see [`docs/plugins.md`](docs/plugins.md).
+- `.out/` - build output: `nuxt/` (Nuxt build dir), `output/` (generated web apps), `master/` and `action/` (server bundles), and `electron/` (packaged apps).
 
 ## License
 
@@ -112,4 +113,4 @@ Copyright (C) 2026 The MacroTouch contributors
 
 MacroTouch is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE) for the full text.
 
-Custom macro images use `sharp`, a native module whose binaries are per-platform optional packages (`@img/sharp-*`) that npm installs only for the machine running `npm install`. Cross-building Windows from Linux (`npm run dist:wine`) needs the Windows ones first: `npm i --no-save --os=win32 --cpu=x64 sharp`. Run `npm install` afterwards to restore the host's own binaries. Packaging for the machine you are on needs nothing extra.
+Custom macro images use `sharp`, a native module whose binaries are per-platform optional packages (`@img/sharp-*`) that pnpm installs only for the machine running `pnpm install`. Cross-building Windows from Linux (`pnpm dist:wine`) needs the Windows ones first: add `supportedArchitectures: { os: [current, win32], cpu: [current, x64] }` to `pnpm-workspace.yaml` and run `pnpm install --force`. Remove it and reinstall afterwards to restore the host's own binaries. Packaging for the machine you are on needs nothing extra.

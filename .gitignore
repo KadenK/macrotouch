@@ -1,13 +1,8 @@
-# Nuxt dev/build outputs
-.output
-.data
-.nuxt
-.nitro
-.cache
-dist
+# Every generated file: Nuxt build and output, the master and action bundles, Electron packages
+.out
 
-# Electron build output
-dist-electron
+# Nitro dev storage
+.data
 
 # Node dependencies
 node_modules
@@ -26,12 +21,9 @@ logs
 .env.*
 !.env.example
 
-
 # user-specific settings
 data/
 _site
-dist-master
-dist-action
 
 # personal notes
 todo.md

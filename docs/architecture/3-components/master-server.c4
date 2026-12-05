@@ -3,67 +3,67 @@ model {
   extend macrotouch.master {
     http = service 'WebServer' {
       description 'Serves web app pages and baked macro images to paired devices, serves original macro images to the editor only, sets the credential cookie when pairing completes, and gives out this computer\'s IP address'
-      technology 'master-server/http.ts'
+      technology 'src/master-server/http.ts'
     }
 
     imageStore = service 'MacroImageStore' {
       description 'Stores uploaded macro images, bakes a crop of one for a macro shape, and removes images no macro uses after a grace period'
-      technology 'master-server/macro-images.ts'
+      technology 'src/master-server/macro-images.ts'
     }
 
     gateway = service 'SocketServer' {
       description 'Accepts connections, checks who each one is, and passes messages along'
-      technology 'master-server/gateway.ts'
+      technology 'src/master-server/gateway.ts'
     }
 
     store = service 'StateStore' {
       description 'Holds screens, macros, and settings in memory and applies changes'
-      technology 'master-server/state-store.ts'
+      technology 'src/master-server/state-store.ts'
     }
 
     stateFile = module 'StateFile' {
       description 'Reads and writes the state file'
-      technology 'master-server/state-file.ts'
+      technology 'src/master-server/state-file.ts'
     }
 
     devices = service 'DeviceRegistry' {
       description 'Holds every paired device and its settings, creates and revokes them, and checks their secrets'
-      technology 'master-server/device-registry.ts'
+      technology 'src/master-server/device-registry.ts'
     }
 
     deviceFile = module 'DeviceFile' {
       description 'Reads and writes the device file'
-      technology 'master-server/device-file.ts'
+      technology 'src/master-server/device-file.ts'
     }
 
     pairing = service 'PairingService' {
       description 'Runs the first-install claim, pairing mode, the number match, and action server enrollment'
-      technology 'master-server/pairing-service.ts'
+      technology 'src/master-server/pairing-service.ts'
     }
 
     actionServers = service 'ActionServerRegistry' {
       description 'Tracks connected action servers, their actions, and the latest action state'
-      technology 'master-server/action-server-registry.ts'
+      technology 'src/master-server/action-server-registry.ts'
     }
 
     watch = service 'WatchTracker' {
       description 'Works out which live actions are on screen and tells each action server'
-      technology 'master-server/watch-tracker.ts'
+      technology 'src/master-server/watch-tracker.ts'
     }
 
     launcher = service 'ActionServerLauncher' {
       description 'Starts the local action server, restarts it if it stops, and stops it on quit'
-      technology 'master-server/action-server-launcher.ts'
+      technology 'src/master-server/action-server-launcher.ts'
     }
 
     pluginRegistry = service 'PluginRegistry' {
       description 'Installs and removes plugins, serves their files, and tells each action server which plugins it should have'
-      technology 'master-server/plugin-registry.ts'
+      technology 'src/master-server/plugin-registry.ts'
     }
 
     router = service 'ActionRouter' {
       description 'Sends a macro to the action server it names, or answers that the action cannot run there'
-      technology 'master-server/action-router.ts'
+      technology 'src/master-server/action-router.ts'
     }
 
     http -[call]-> devices 'authenticate(cookie)'
