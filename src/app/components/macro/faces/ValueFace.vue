@@ -4,19 +4,24 @@
     :style="{ backgroundColor: colorToHex(colors.backgroundColor), color: colorToHex(colors.iconColor) }"
     @click="mode === 'interact' && emit('trigger')"
   >
-    <span class="value" :style="{ fontSize }">{{ text }}</span>
+    <Icon v-if="placeholderIcon" :name="placeholderIcon" class="placeholder-icon" />
+    <span v-else :class="['value', { 'value--idle': mode === 'interact' && isIdle(entry) }]" :style="{ fontSize }">
+      {{ text }}
+    </span>
     <FaceLabel v-if="showLabel" :name="macro.name" />
   </div>
 </template>
 
 <script lang="ts" setup>
 import FaceLabel from './FaceLabel.vue'
+import { normalizeIconValue } from '~/composables/useIconData'
 import { colorToHex } from '~~/packages/shared/types'
-import { textFaceSetting, type MacroDisplayEmits, type MacroDisplayProps } from '~/composables/useMacroFace'
+import { isIdle, textFaceSetting, type MacroDisplayEmits, type MacroDisplayProps } from '~/composables/useMacroFace'
 
 /**
  * The live value itself, filling the cell: a counter, a clock, a sensor
- * reading. A tap runs the macro. The editor shows a dash in place of the value.
+ * reading. A tap runs the macro. The editor shows the action's `preview`
+ * reading, or else the macro's icon, faded.
  */
 const props = defineProps<MacroDisplayProps>()
 const emit = defineEmits<MacroDisplayEmits>()
@@ -27,14 +32,25 @@ const colors = computed(() => ({
   backgroundColor: props.macro.backgroundColor,
   ...(props.mode === 'interact' ? props.entry?.appearance : undefined),
 }))
+const value = computed(() => props.entry?.value)
+/**
+ * The editor, for an action with no `preview` reading: the macro's icon, faded,
+ * rather than a dash that reads as broken.
+ */
+const placeholderIcon = computed(() =>
+  props.mode === 'edit' && (value.value === undefined || value.value === null)
+    ? props.macro.icon.source === 'LIBRARY'
+      ? normalizeIconValue(props.macro.icon.value) || 'ic:baseline-text-fields'
+      : 'ic:baseline-text-fields'
+    : '',
+)
 const text = computed(() => {
-  const value = props.mode === 'interact' ? props.entry?.value : undefined
-  return `${settings.value.prefix}${value === undefined || value === null ? '–' : String(value)}${settings.value.suffix}`
+  const v = value.value
+  return `${settings.value.prefix}${v === undefined || v === null ? '–' : String(v)}${settings.value.suffix}`
 })
 /**
  * `auto` shrinks longer text so it still fits on one line, down to a floor.
- * Past that the value is ellipsised instead of shrinking away to nothing — a
- * track name (`core-media/nowPlaying`) is what usually reaches it.
+ * Past that the value is ellipsised instead of shrinking away to nothing.
  */
 const fontSize = computed(() => {
   const fixed = { small: '18cqmin', medium: '30cqmin', large: '45cqmin' } as const
@@ -58,6 +74,17 @@ const fontSize = computed(() => {
   justify-content: center;
   border-radius: 8px;
   overflow: hidden;
+}
+
+/* No reading on a remote: the dash, faded, like every face's idle placeholder. */
+.value--idle {
+  opacity: 0.4;
+}
+
+.placeholder-icon {
+  width: 50%;
+  height: 50%;
+  opacity: 0.45;
 }
 
 .value {

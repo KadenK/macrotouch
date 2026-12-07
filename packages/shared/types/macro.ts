@@ -88,9 +88,9 @@ export interface Macro {
   /** The action server that runs the action. Absent: the local one (the one the master launched). */
   nodeId?: NodeId
   /**
-   * The face the macro is drawn with, as its action names it (`core/value`,
-   * `<pluginId>/<faceId>`). Absent: the standard face for `stateKind`. A plugin
-   * face that is not loaded falls back to that too.
+   * The face the macro is drawn with (`core/value`, `<pluginId>/<faceId>`):
+   * the one picked in the editor, which starts as the one its action names.
+   * Absent, or a plugin face that is not loaded: the default for `stateKind`.
    */
   face?: string
   /**

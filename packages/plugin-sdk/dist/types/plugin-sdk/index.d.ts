@@ -11,11 +11,13 @@
  */
 import type { OSPlatform } from '../shared/platform';
 import type { ActionField, ActionStateInfo } from '../shared/types/action';
-import type { ActionAppearance, ActionStateValue } from '../shared/types/actionState';
+import type { ActionAppearance, ActionStateReading, ActionStateValue, MediaInfo } from '../shared/types/actionState';
 import type { ActionOption, Availability, PluginActionManifest, PluginManifest, PluginOS } from '../shared/types/plugin';
 import type { PluginTestResult } from '../shared/protocol/plugins';
-export type { ActionField, ActionOption, ActionStateInfo, ActionStateValue, ActionAppearance, Availability, PluginManifest, PluginOS, PluginTestResult, };
+export type { ActionField, ActionOption, ActionStateInfo, ActionStateValue, ActionStateReading, ActionAppearance, MediaInfo, Availability, PluginManifest, PluginOS, PluginTestResult, };
 export { ActionType } from '../shared/types/action';
+/** For a face's `ui.mjs`: which of its declared parts a macro shows (the `parts` face setting). */
+export { shownFaceParts, type FacePart } from '../shared/types/plugin';
 export type Parameters = Record<string, unknown> | undefined;
 /** What the host gives a plugin. One per plugin, created before `activate`. */
 export interface PluginContext {
@@ -38,9 +40,9 @@ export type ActionHandler = (parameters: Parameters, ctx: PluginContext) => unkn
 export type CodeCheck = (ctx: PluginContext, parameters?: Parameters) => Availability | Promise<Availability>;
 /** Live state, polled with `get` or pushed with `subscribe` (at least one). */
 export interface PluginActionState extends ActionStateInfo {
-    get?(parameters: Parameters, ctx: PluginContext): ActionStateValue | Promise<ActionStateValue>;
+    get?(parameters: Parameters, ctx: PluginContext): ActionStateReading | Promise<ActionStateReading>;
     /** Call `emit` on every change; return a function that stops. */
-    subscribe?(parameters: Parameters, emit: (value: ActionStateValue, appearance?: ActionAppearance) => void, ctx: PluginContext): () => void;
+    subscribe?(parameters: Parameters, emit: (value: ActionStateReading, appearance?: ActionAppearance) => void, ctx: PluginContext): () => void;
 }
 export interface PluginAction extends PluginActionManifest {
     /** Short id; the full id is `<pluginId>/<id>`. */

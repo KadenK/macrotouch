@@ -18,7 +18,13 @@
     </button>
 
     <div v-else class="macro interact">
-      <component :is="display" v-if="macro" v-bind="displayProps" @trigger="handleTrigger" />
+      <!-- The `idle` face setting's hide: only the macro's background while there is no reading. -->
+      <div
+        v-if="macro && idleHidden"
+        class="macro-display idle-tile"
+        :style="{ backgroundColor: colorToHex(macro.backgroundColor) }"
+      />
+      <component :is="display" v-else-if="macro" v-bind="displayProps" @trigger="handleTrigger" />
       <div v-else class="macro-display placeholder">
         <!-- keep empty for non-edit mode -->
       </div>
@@ -62,8 +68,15 @@ import { computed, ref } from 'vue'
 import type { Edges } from '~~/packages/shared/layout'
 import { useMacroStore } from '~/stores/macro'
 import MacroEditModal from './MacroEditModal.vue'
-import { useMacroFace, type MacroDisplayProps } from '~/composables/useMacroFace'
-import type { ActionStateValue, Macro, Position } from '~~/packages/shared/types'
+import { idleFaceSetting, isIdle, useMacroFace, type MacroDisplayProps } from '~/composables/useMacroFace'
+import {
+  colorToHex,
+  findActionState,
+  type ActionStateEntry,
+  type ActionStateValue,
+  type Macro,
+  type Position,
+} from '~~/packages/shared/types'
 
 /**
  * One grid cell: an empty slot, or a macro drawn by its face
@@ -110,7 +123,27 @@ const macro = computed<Macro | undefined>(() => (macroId ? store.getMacro(macroI
 // visibility (not v-if) keeps the cell's grid slot so other buttons stay in place.
 const isHiddenBlank = computed(() => mode === 'interact' && !macro.value && store.settings.hideBlankButtons)
 
-const display = computed(() => useMacroFace(macro.value?.face, macro.value?.stateKind).display)
+const face = computed(() => useMacroFace(macro.value?.face, macro.value?.stateKind))
+const display = computed(() => face.value.display)
+
+/** Remote only: the face lists the `idle` setting, it is set to hide, and the action has no reading. */
+const idleHidden = computed(() => {
+  const m = macro.value
+  if (mode !== 'interact' || !m || !face.value.settings.includes('idle')) return false
+  return idleFaceSetting(m).mode === 'hide' && isIdle(store.getActionState(m))
+})
+
+/** Editor only: the action's made-up `preview` reading, shaped like a live one, so faces draw it the same way. */
+const previewEntry = computed<ActionStateEntry | undefined>(() => {
+  const m = macro.value
+  if (mode !== 'edit' || !m?.actionId) return undefined
+  const nodeId = m.nodeId ?? store.localNode?.nodeId
+  const action = nodeId
+    ? store.catalogs[nodeId]?.groups.flatMap((group) => group.actions).find((item) => item.actionId === m.actionId)
+    : undefined
+  const preview = findActionState(action?.states, m.parameters)?.preview
+  return preview === undefined || !nodeId ? undefined : { key: '', nodeId, value: preview, updatedAt: 0 }
+})
 
 const displayProps = computed<MacroDisplayProps | undefined>(() => {
   const m = macro.value
@@ -118,7 +151,7 @@ const displayProps = computed<MacroDisplayProps | undefined>(() => {
   return {
     macro: m,
     mode,
-    entry: mode === 'interact' ? store.getActionState(m) : undefined,
+    entry: mode === 'interact' ? store.getActionState(m) : previewEntry.value,
     // Labels follow the editor/remote setting.
     showLabel: mode === 'edit' ? store.settings.showEditorLabels : store.settings.showRemoteLabels,
   }
@@ -269,6 +302,12 @@ function handleTrigger(value?: ActionStateValue) {
       background-color: var(--color-cell-hover);
     }
   }
+}
+
+.idle-tile {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
 }
 
 .macro-display.placeholder {

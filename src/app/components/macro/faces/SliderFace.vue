@@ -87,9 +87,9 @@ const now = ref(Date.now())
 let holdTimer: ReturnType<typeof setTimeout> | undefined
 
 const reading = computed(() => {
-  if (props.mode === 'edit') return SAMPLE
   const value = props.entry?.value
-  return typeof value === 'number' ? clamp(value) : 0
+  if (typeof value === 'number') return clamp(value)
+  return props.mode === 'edit' ? SAMPLE : 0
 })
 const shown = computed(() => (dragging.value || now.value < holdUntil.value ? local.value : reading.value))
 

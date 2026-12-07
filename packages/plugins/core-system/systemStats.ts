@@ -189,9 +189,9 @@ const action = defineAction({
     },
   ],
   states: [
-    { when: { stat: 'CPU' }, kind: 'text', get: readCpu },
-    { when: { stat: 'Memory' }, kind: 'text', get: readMemory },
-    { when: { stat: 'Battery' }, kind: 'text', get: readBattery },
+    { when: { stat: 'CPU' }, kind: 'text', preview: '42%', get: readCpu },
+    { when: { stat: 'Memory' }, kind: 'text', preview: '8.2 / 16 GB', get: readMemory },
+    { when: { stat: 'Battery' }, kind: 'text', preview: '80%', get: readBattery },
   ],
   /**
    * Nothing to run: the macro only displays. A tap still reaches the action

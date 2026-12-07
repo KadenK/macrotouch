@@ -1,3 +1,4 @@
+import type { ActionStateReading } from './actionState';
 export declare enum ActionType {
     Filepath = "filepath",
     String = "string",
@@ -19,13 +20,26 @@ export interface ActionField {
     hint?: string;
 }
 /**
- * The shape of a live reading, which decides the standard face a macro is drawn with.
+ * The shape of a live reading: a contract between the action that reports it
+ * and the faces that can draw it (`accepts` on a face).
  *
+ * The standard kinds are a vocabulary shared across plugins, each with a
+ * standard face:
  * - `toggle`: a boolean, drawn as a button whose look follows the value.
  * - `range`: a number from 0 to 1, drawn as a slider.
  * - `text`: a string, drawn as a button that can show it.
+ * - `media`: a `MediaInfo` (or `null`), drawn as a now-playing view:
+ *   cover art, track title and artist.
+ *
+ * Anything else is a plugin's own kind, namespaced `<namespace>/<name>` (e.g.
+ * `weather/forecast`), carrying any JSON. Faces that accept it draw it; the
+ * namespace need not be the plugin's id, so plugins can share a kind.
  */
-export type ActionStateKind = 'toggle' | 'range' | 'text';
+export type StandardStateKind = 'toggle' | 'range' | 'text' | 'media';
+export type ActionStateKind = StandardStateKind | `${string}/${string}`;
+export declare const STANDARD_STATE_KINDS: readonly StandardStateKind[];
+/** Whether a kind (from a plugin, so untrusted) is standard or a well-formed namespaced one. */
+export declare function isStateKind(value: unknown): value is ActionStateKind;
 /** How a slider face is drawn: a bar along the cell, or an arc open at the bottom. */
 export type SliderLayout = 'horizontal' | 'vertical' | 'circular';
 /** What an action can report live, as data so it can travel in a catalog. */
@@ -49,6 +63,12 @@ export interface ActionStateInfo {
     defaultIcon?: string;
     /** `range` only: show the reading but don't let the user change it (a meter, not a control). */
     readOnly?: boolean;
+    /**
+     * A made-up reading the editor draws the macro with, since it has no live
+     * one, e.g. `'42%'` for a CPU meter. Left out, the face draws its own
+     * placeholder (the value face shows the macro's icon, faded).
+     */
+    preview?: ActionStateReading;
 }
 /** The state that applies to an action run with `parameters`, if any. */
 export declare function findActionState<T extends ActionStateInfo>(states: T[] | undefined, parameters: Record<string, unknown> | undefined): T | undefined;

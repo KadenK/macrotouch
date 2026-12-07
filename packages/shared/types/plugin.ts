@@ -1,4 +1,5 @@
 import type { OSPlatform } from '../platform'
+import { isStateKind, type ActionStateKind } from './action'
 
 /**
  * Plugins: packages of actions (and macro faces) for one product or
@@ -89,9 +90,11 @@ export interface PluginActionManifest {
   /** Iconify name, e.g. `ic:baseline-keyboard`. */
   icon?: string
   /**
-   * The face its macros are drawn with: a standard one (`icon`, `value`)
-   * or the `id` of one of this plugin's own faces. Left out, the
-   * standard face for the action's live state ({@link defaultFaceId}).
+   * The face its macros start with: a standard one (`icon`, `value`), the `id`
+   * of one of this plugin's own faces, or another plugin's face by full id
+   * (`<pluginId>/<faceId>`). Left out, the default for its live state
+   * ({@link defaultFaceFor}). The user can pick any other face that accepts
+   * the state's kind.
    */
   face?: string
   platforms?: PluginOS[]
@@ -225,12 +228,91 @@ export interface InstalledPlugin {
  * on a screen with a chosen action and a configured face; the action decides
  * which face, and the user configures it with its face settings.
  */
-export type StandardFaceId = 'icon' | 'value' | 'slider'
-export const STANDARD_FACES: readonly StandardFaceId[] = ['icon', 'value', 'slider']
+export type StandardFaceId = 'icon' | 'value' | 'slider' | 'media'
+export const STANDARD_FACES: readonly StandardFaceId[] = ['icon', 'value', 'slider', 'media']
 
-/** The standard face for an action's live state kind: a big value for text, a slider for a range, else an icon. */
-export function defaultFaceId(kind?: 'toggle' | 'range' | 'text'): `core/${StandardFaceId}` {
-  return kind === 'text' ? 'core/value' : kind === 'range' ? 'core/slider' : 'core/icon'
+/**
+ * The standard face for a standard state kind: a big value for text, a slider
+ * for a range, a now-playing view for media, else (toggle, no state, or a
+ * plugin's own kind) an icon.
+ */
+export function defaultFaceId(kind?: ActionStateKind): `core/${StandardFaceId}` {
+  return kind === 'text'
+    ? 'core/value'
+    : kind === 'range'
+      ? 'core/slider'
+      : kind === 'media'
+        ? 'core/media'
+        : 'core/icon'
+}
+
+/** What a face can draw: state kinds, plus `none` for actions with no live state. */
+export type FaceAccepts = ActionStateKind | 'none'
+
+/** The parts of a face that decide where it can be used. Standard and plugin faces alike. */
+export interface FaceDescriptor {
+  /** Full id: `core/<id>` or `<pluginId>/<id>`. */
+  id: string
+  /**
+   * The kinds it can draw. Left out, it is used only where an action names it
+   * (`face`), never offered for other actions.
+   */
+  accepts?: readonly FaceAccepts[]
+}
+
+const acceptsKind = (face: FaceDescriptor, kind: ActionStateKind | undefined) =>
+  !!face.accepts?.includes(kind ?? 'none')
+
+/**
+ * The faces the editor offers for an action: the one the action names, then
+ * every other face that accepts its kind, in registry order (standard first).
+ */
+export function compatibleFaces<T extends FaceDescriptor>(
+  faces: readonly T[],
+  kind: ActionStateKind | undefined,
+  namedFaceId?: string,
+): T[] {
+  const named = namedFaceId ? faces.find((face) => face.id === namedFaceId) : undefined
+  return [...(named ? [named] : []), ...faces.filter((face) => face !== named && acceptsKind(face, kind))]
+}
+
+/**
+ * The face for a kind when nothing names one: the standard face for a standard
+ * kind, else the first face that accepts the kind, else the icon face. Never
+ * the value face for an unknown kind, which would draw an object as text.
+ */
+export function defaultFaceFor(faces: readonly FaceDescriptor[], kind: ActionStateKind | undefined): string {
+  const standard = defaultFaceId(kind)
+  if (standard !== 'core/icon' || !kind || kind === 'toggle') return standard
+  return faces.find((face) => acceptsKind(face, kind))?.id ?? standard
+}
+
+/**
+ * The face the editor gives a macro: the user's choice if it can still draw
+ * the action's kind, else the face the action names, else {@link defaultFaceFor}.
+ * The result is saved on the macro, since a remote has no catalog.
+ */
+export function pickFace(
+  faces: readonly FaceDescriptor[],
+  kind: ActionStateKind | undefined,
+  namedFaceId: string | undefined,
+  chosenFaceId: string | undefined,
+): string {
+  if (chosenFaceId && compatibleFaces(faces, kind, namedFaceId).some((face) => face.id === chosenFaceId))
+    return chosenFaceId
+  return namedFaceId ?? defaultFaceFor(faces, kind)
+}
+
+/**
+ * The face a screen draws a macro with: the saved one once loaded, else the
+ * default for its kind (a plugin face may not have loaded yet).
+ */
+export function resolveFace(
+  faces: readonly FaceDescriptor[],
+  faceId: string | undefined,
+  kind: ActionStateKind | undefined,
+): string {
+  return faceId && faces.some((face) => face.id === faceId) ? faceId : defaultFaceFor(faces, kind)
 }
 
 /**
@@ -244,9 +326,21 @@ export function defaultFaceId(kind?: 'toggle' | 'range' | 'text'): `core/${Stand
  * - `stateIcons`: an icon and colors per live value (toggle actions).
  * - `text`: size, prefix and suffix of a shown value (saved in `Macro.faceSettings.text`).
  * - `slider`: layout and display-only mode of a slider (saved in `Macro.faceSettings.slider`).
+ * - `idle`: what a macro shows while its action has no reading, such as nothing playing: the face's
+ *   placeholder, or only the macro's background (saved in `Macro.faceSettings.idle`). Any face can list it.
+ * - `parts`: a checkbox per part the face declares ({@link FacePart}), all on by default, so the
+ *   user can leave some out (saved in `Macro.faceSettings.parts`). At least one stays on.
  */
-export type StandardFaceSetting = 'icon' | 'colors' | 'stateIcons' | 'text' | 'slider'
-export const STANDARD_FACE_SETTINGS: readonly StandardFaceSetting[] = ['icon', 'colors', 'stateIcons', 'text', 'slider']
+export type StandardFaceSetting = 'icon' | 'colors' | 'stateIcons' | 'text' | 'slider' | 'idle' | 'parts'
+export const STANDARD_FACE_SETTINGS: readonly StandardFaceSetting[] = [
+  'icon',
+  'colors',
+  'stateIcons',
+  'text',
+  'slider',
+  'idle',
+  'parts',
+]
 
 /**
  * A plugin's own face setting: a custom element from its `ui.mjs`. It
@@ -260,6 +354,22 @@ export interface PluginFaceSetting {
 }
 export type FaceSetting = StandardFaceSetting | PluginFaceSetting
 
+/**
+ * A piece of a face the user can choose to leave out with the `parts` face
+ * setting, e.g. `{ id: 'artist', label: 'Artist' }`. The face reads which are
+ * shown from `Macro.faceSettings.parts` (`{ [id]: false }` for each one left out).
+ */
+export interface FacePart {
+  id: string
+  label: string
+}
+
+/** Which of a face's parts are shown: each one unless the macro turned it off. */
+export function shownFaceParts(macro: { faceSettings?: Record<string, unknown> }, parts: FacePart[]): Set<string> {
+  const saved = (macro.faceSettings?.parts ?? {}) as Record<string, unknown>
+  return new Set(parts.filter((part) => saved[part.id] !== false).map((part) => part.id))
+}
+
 /** A face a plugin ships in `ui.mjs`, declared in its manifest (`macrotouch.faces`). */
 export interface PluginFaceManifest {
   /** Short id; the full id is `<pluginId>/<id>`. */
@@ -272,6 +382,15 @@ export interface PluginFaceManifest {
   element: string
   /** The face settings it depends on, shown in the editor in this order. Default: `['colors']`. */
   settings?: FaceSetting[]
+  /** Parts the user can leave out, when `settings` lists `parts`. */
+  parts?: FacePart[]
+  /**
+   * The state kinds it can draw (`none` for actions with no live state), so the
+   * editor offers it for any action reporting one, even another plugin's: a
+   * face for `media` is a new look for every now-playing action. Left out, it
+   * is only used where an action names it.
+   */
+  accepts?: FaceAccepts[]
 }
 
 /** Checks a face manifest's shape (it comes from an uploaded package). */
@@ -289,7 +408,18 @@ export function isFaceManifest(value: unknown): value is PluginFaceManifest {
     typeof face.id === 'string' &&
     typeof face.label === 'string' &&
     typeof face.element === 'string' &&
-    (face.settings === undefined || (Array.isArray(face.settings) && face.settings.every(isSetting)))
+    (face.settings === undefined || (Array.isArray(face.settings) && face.settings.every(isSetting))) &&
+    (face.accepts === undefined ||
+      (Array.isArray(face.accepts) && face.accepts.every((k) => k === 'none' || isStateKind(k)))) &&
+    (face.parts === undefined ||
+      (Array.isArray(face.parts) &&
+        face.parts.every(
+          (p) =>
+            !!p &&
+            typeof p === 'object' &&
+            typeof (p as FacePart).id === 'string' &&
+            typeof (p as FacePart).label === 'string',
+        )))
   )
 }
 

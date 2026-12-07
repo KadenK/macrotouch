@@ -1,7 +1,7 @@
 import type {
   ActionStateEntry,
   ActionStateKey,
-  ActionStateValue,
+  ActionStateReading,
   NodeId,
   WatchedAction,
   ActionAppearance,
@@ -30,7 +30,8 @@ const AFTER_RUN_READS_MS = [100, 200, 300, 400]
 export class StateMonitor {
   private subscriptions = new Map<ActionStateKey, () => void>()
   private watched = new Map<ActionStateKey, WatchedAction>()
-  private last = new Map<ActionStateKey, ActionStateValue>()
+  /** The last reading sent per key, as JSON: a `media` reading is an object, so `===` would see every poll as a change. */
+  private last = new Map<ActionStateKey, string>()
   private timer: ReturnType<typeof setTimeout> | null = null
   private polling: Promise<void> | null = null
   private stopped = false
@@ -155,8 +156,9 @@ export class StateMonitor {
       const value = readings[i] ?? null
       // Dropped from the watched set while this round was in flight.
       if (!this.watched.has(w.key)) return
-      if (this.last.has(w.key) && this.last.get(w.key) === value) return
-      this.last.set(w.key, value)
+      const signature = JSON.stringify(value)
+      if (this.last.get(w.key) === signature) return
+      this.last.set(w.key, signature)
       changed.push({
         key: w.key,
         nodeId: this.nodeId,
@@ -167,12 +169,21 @@ export class StateMonitor {
     if (changed.length) this.report(changed)
   }
 
-  private emitReading(w: WatchedAction, value: ActionStateValue, appearance?: ActionAppearance): void {
+  private emitReading(w: WatchedAction, raw: ActionStateReading, rawAppearance?: ActionAppearance): void {
     if (!this.watched.has(w.key)) return
+    let value: ActionStateReading
+    let appearance: ActionAppearance | undefined
+    try {
+      value = toJson(raw)
+      appearance = toJson(rawAppearance) ?? undefined
+    } catch (err) {
+      this.warnFailure(w, err)
+      return
+    }
     const signature = JSON.stringify([value, appearance])
     if (this.pushLast.get(w.key) === signature) return
     this.pushLast.set(w.key, signature)
-    this.last.set(w.key, value)
+    this.last.set(w.key, JSON.stringify(value))
     this.report([
       {
         key: w.key,
@@ -187,18 +198,35 @@ export class StateMonitor {
   private failures = new Map<ActionStateKey, number>()
   private pushLast = new Map<ActionStateKey, string>()
 
-  private async read(w: WatchedAction): Promise<ActionStateValue> {
+  private async read(w: WatchedAction): Promise<ActionStateReading> {
     const item = this.host.get(w.actionId)
     const state = findActionState(item?.action.states, w.parameters)
     if (!state?.get || !item) return null
     try {
-      return await withTimeout(() => state.get!(w.parameters, item.ctx), 5000, 'State getter timed out')
+      return toJson(await withTimeout(() => state.get!(w.parameters, item.ctx), 5000, 'State getter timed out'))
     } catch (err) {
-      if (Date.now() - (this.failures.get(w.key) ?? 0) >= 60000) {
-        this.failures.set(w.key, Date.now())
-        console.warn(`Failed to read state of ${w.actionId}`, redactSecrets(errorText(err), item.ctx.secrets))
-      }
+      this.warnFailure(w, err)
       return null
     }
   }
+
+  /** At most once a minute per action, so a broken getter polled every second doesn't flood the log. */
+  private warnFailure(w: WatchedAction, err: unknown): void {
+    if (Date.now() - (this.failures.get(w.key) ?? 0) < 60000) return
+    this.failures.set(w.key, Date.now())
+    const secrets = this.host.get(w.actionId)?.ctx.secrets ?? {}
+    console.warn(`Failed to read state of ${w.actionId}`, redactSecrets(errorText(err), secrets))
+  }
+}
+
+/**
+ * A plugin's reading as plain JSON, as it will travel: `undefined` becomes
+ * `null`, and what JSON drops (functions, `undefined` fields) is dropped now so
+ * the change check compares what remotes will see. Throws on what JSON can't
+ * hold (a cycle, a BigInt); callers treat that as a failed read.
+ */
+function toJson<T>(value: T | undefined): T | null {
+  if (value === undefined) return null
+  const text = JSON.stringify(value)
+  return text === undefined ? null : (JSON.parse(text) as T)
 }

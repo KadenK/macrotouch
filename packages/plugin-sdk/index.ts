@@ -11,7 +11,7 @@
  */
 import type { OSPlatform } from '../shared/platform'
 import type { ActionField, ActionStateInfo } from '../shared/types/action'
-import type { ActionAppearance, ActionStateValue } from '../shared/types/actionState'
+import type { ActionAppearance, ActionStateReading, ActionStateValue, MediaInfo } from '../shared/types/actionState'
 import type { ActionOption, Availability, PluginActionManifest, PluginManifest, PluginOS } from '../shared/types/plugin'
 import type { PluginTestResult } from '../shared/protocol/plugins'
 
@@ -20,13 +20,17 @@ export type {
   ActionOption,
   ActionStateInfo,
   ActionStateValue,
+  ActionStateReading,
   ActionAppearance,
+  MediaInfo,
   Availability,
   PluginManifest,
   PluginOS,
   PluginTestResult,
 }
 export { ActionType } from '../shared/types/action'
+/** For a face's `ui.mjs`: which of its declared parts a macro shows (the `parts` face setting). */
+export { shownFaceParts, type FacePart } from '../shared/types/plugin'
 
 export type Parameters = Record<string, unknown> | undefined
 
@@ -54,11 +58,11 @@ export type CodeCheck = (ctx: PluginContext, parameters?: Parameters) => Availab
 
 /** Live state, polled with `get` or pushed with `subscribe` (at least one). */
 export interface PluginActionState extends ActionStateInfo {
-  get?(parameters: Parameters, ctx: PluginContext): ActionStateValue | Promise<ActionStateValue>
+  get?(parameters: Parameters, ctx: PluginContext): ActionStateReading | Promise<ActionStateReading>
   /** Call `emit` on every change; return a function that stops. */
   subscribe?(
     parameters: Parameters,
-    emit: (value: ActionStateValue, appearance?: ActionAppearance) => void,
+    emit: (value: ActionStateReading, appearance?: ActionAppearance) => void,
     ctx: PluginContext,
   ): () => void
 }

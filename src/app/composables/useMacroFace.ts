@@ -1,6 +1,13 @@
 import { defineComponent, h, markRaw, shallowRef } from 'vue'
 import type { Component } from 'vue'
-import { defaultFaceId, type FaceSetting, type InstalledPlugin } from '~~/packages/shared/types/plugin'
+import {
+  compatibleFaces,
+  resolveFace,
+  type FaceDescriptor,
+  type FacePart,
+  type FaceSetting,
+  type InstalledPlugin,
+} from '~~/packages/shared/types/plugin'
 import type {
   ActionAppearance,
   ActionStateEntry,
@@ -13,6 +20,7 @@ import type {
 } from '~~/packages/shared/types'
 import type { SliderLayout } from '~~/packages/shared/types/action'
 import IconFace from '~/components/macro/faces/IconFace.vue'
+import MediaFace from '~/components/macro/faces/MediaFace.vue'
 import SliderFace from '~/components/macro/faces/SliderFace.vue'
 import ValueFace from '~/components/macro/faces/ValueFace.vue'
 import PluginElement from '~/components/macro/PluginElement.vue'
@@ -25,9 +33,10 @@ export { macroImageSrc } from '~/composables/useMacroImage'
  *
  * A macro is a button on a screen with a chosen action and a configured face.
  * Its face is the visible part, drawn in its cell on the editor grid and on the
- * remote. The action decides which face (`ActionDescriptor.face`), defaulting to
- * the standard face for its live state ({@link defaultFaceId}); the editor saves
- * it on the macro (`Macro.face`), since the remote has no catalog.
+ * remote. The action names the face it starts with (`ActionDescriptor.face`),
+ * else the default for its live state; the user can pick any face that accepts
+ * the state's kind (`accepts`), a plugin's included. The editor saves the
+ * choice on the macro (`Macro.face`), since the remote has no catalog.
  *
  * Each face lists the face settings it depends on, which the macro editor shows
  * on its right side in order; the macro holds their values (`components/macro/face-settings/`). Standard faces
@@ -45,7 +54,11 @@ export interface BaseFaceSettings {
 export interface MacroDisplayProps {
   macro: Macro
   mode: 'interact' | 'edit'
-  /** The latest live reading for the macro's action. Remote only. */
+  /**
+   * On the remote, the latest live reading for the macro's action. In the
+   * editor, the action's made-up `preview` reading if it gives one; without it,
+   * a face draws its own placeholder.
+   */
   entry?: ActionStateEntry
   /** Whether to draw the macro's name. */
   showLabel: boolean
@@ -70,6 +83,8 @@ export interface FaceSettingProps {
   state?: ActionStateInfo
   /** The macro as edited so far. */
   macro: Macro
+  /** The face's parts, for the `parts` face setting. */
+  parts?: FacePart[]
 }
 
 /** The value of the `text` face setting, used by the value face. */
@@ -108,6 +123,26 @@ export function sliderFaceSetting(macro: Pick<Macro, 'faceSettings'>): SliderFac
 }
 
 /**
+ * The value of the `idle` face setting: what a macro shows on a remote while its
+ * action has no reading (`null`, or none yet), such as nothing playing.
+ *
+ * `show` leaves it to the face, which draws its placeholder faded. `hide` draws
+ * only the macro's background, for any face that lists `idle` (see `MacroCell`).
+ */
+export interface IdleFaceSetting {
+  mode: 'show' | 'hide'
+}
+export function idleFaceSetting(macro: Pick<Macro, 'faceSettings'>): IdleFaceSetting {
+  const saved = (macro.faceSettings?.idle ?? {}) as Partial<IdleFaceSetting>
+  return { mode: saved.mode === 'hide' ? 'hide' : 'show' }
+}
+
+/** Whether a reading counts as idle: none yet, or `null`. */
+export function isIdle(entry: ActionStateEntry | undefined): boolean {
+  return entry?.value === undefined || entry.value === null
+}
+
+/**
  * The layout a slider is drawn with: the user's choice, else the action's
  * default, else by shape. A square cell is circular to view and horizontal to
  * use; a wide cell is horizontal and a tall one vertical.
@@ -124,26 +159,66 @@ export function resolveSliderLayout(
   return setting.readOnly ? 'circular' : 'horizontal'
 }
 
-export interface MacroFace {
-  id: string
+export interface MacroFace extends FaceDescriptor {
   label: string
   display: Component
   settings: FaceSetting[]
+  /** What the `parts` face setting offers to leave out. */
+  parts?: FacePart[]
 }
 
+/** The now-playing face's parts, each of which the user can leave out. */
+export const MEDIA_FACE_PARTS: FacePart[] = [
+  { id: 'artwork', label: 'Cover art' },
+  { id: 'title', label: 'Title' },
+  { id: 'artist', label: 'Artist' },
+]
+
 const standardFaces: MacroFace[] = [
-  { id: 'core/icon', label: 'Icon', display: IconFace, settings: ['icon', 'colors', 'stateIcons'] },
-  { id: 'core/value', label: 'Value', display: ValueFace, settings: ['colors', 'text'] },
-  { id: 'core/slider', label: 'Slider', display: SliderFace, settings: ['icon', 'colors', 'slider'] },
+  {
+    id: 'core/icon',
+    label: 'Icon',
+    accepts: ['none', 'toggle'],
+    display: IconFace,
+    settings: ['icon', 'colors', 'stateIcons'],
+  },
+  { id: 'core/value', label: 'Value', accepts: ['text'], display: ValueFace, settings: ['colors', 'text', 'idle'] },
+  {
+    id: 'core/slider',
+    label: 'Slider',
+    accepts: ['range'],
+    display: SliderFace,
+    settings: ['icon', 'colors', 'slider'],
+  },
+  {
+    id: 'core/media',
+    label: 'Now Playing',
+    accepts: ['media'],
+    display: MediaFace,
+    settings: ['colors', 'parts', 'idle'],
+    parts: MEDIA_FACE_PARTS,
+  },
 ]
 const pluginFaces = shallowRef<MacroFace[]>([])
 
-/** The face to draw a macro with: the one named, once loaded, otherwise the standard face for its live state. */
+/** Every face this app has: the standard ones, then those of plugins whose `ui.mjs` has loaded. */
+export function allFaces(): MacroFace[] {
+  return [...standardFaces, ...pluginFaces.value]
+}
+
+/**
+ * The face to draw a macro with: the one named, once loaded, otherwise the
+ * default for its live state ({@link resolveFace}).
+ */
 export function useMacroFace(faceId: string | undefined, kind?: ActionStateKind): MacroFace {
-  return (
-    [...standardFaces, ...pluginFaces.value].find((face) => face.id === faceId) ??
-    standardFaces.find((face) => face.id === defaultFaceId(kind))!
-  )
+  const faces = allFaces()
+  const id = resolveFace(faces, faceId, kind)
+  return faces.find((face) => face.id === id) ?? standardFaces[0]!
+}
+
+/** The faces the editor offers for an action's kind: the one it names first, then every other that accepts the kind. */
+export function facesFor(kind: ActionStateKind | undefined, namedFaceId?: string): MacroFace[] {
+  return compatibleFaces(allFaces(), kind, namedFaceId)
 }
 
 /**
@@ -167,8 +242,11 @@ export function setPluginFaces(plugins: InstalledPlugin[]) {
   pluginFaces.value = plugins.flatMap((plugin) =>
     (plugin.faces ?? []).map((face) => ({
       id: `${plugin.id}/${face.id}`,
-      label: face.label,
+      // With the plugin's name, so two plugins' "Now Playing" faces can be told apart in the picker.
+      label: `${face.label} (${plugin.label})`,
       settings: face.settings ?? ['colors'],
+      ...(face.parts ? { parts: face.parts } : {}),
+      ...(face.accepts ? { accepts: face.accepts } : {}),
       // The plugin's custom element, given the same props as the standard faces.
       display: markRaw(
         defineComponent({

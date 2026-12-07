@@ -22,7 +22,7 @@ export default defineNuxtConfig({
     ),
   },
 
-  devtools: { enabled: true },
+  devtools: { enabled: false },
   css: ['~/assets/css/theme.css'],
 
   app: {

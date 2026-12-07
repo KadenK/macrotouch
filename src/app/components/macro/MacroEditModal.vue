@@ -27,6 +27,13 @@
       </section>
 
       <section class="edit-column">
+        <!-- Every face that can draw the action's live state; shown when there is a choice. -->
+        <div v-if="faceOptions.length > 1" class="form-group">
+          <label for="macro-face">Face</label>
+          <select id="macro-face" v-model="faceChoice" class="text-input">
+            <option v-for="option in faceOptions" :key="option.id" :value="option.id">{{ option.label }}</option>
+          </select>
+        </div>
         <!-- The face settings the face depends on, in the order it lists them; see composables/useMacroFace.ts. -->
         <component
           :is="faceSettingComponent(setting)"
@@ -38,6 +45,7 @@
           :macro="editedMacro"
           :state="actionState"
           :setting="typeof setting === 'string' ? undefined : setting"
+          :parts="face.parts"
         />
       </section>
     </div>
@@ -61,10 +69,12 @@ import Modal from '~/components/ui/Modal.vue'
 import type { Macro, Position } from '~~/packages/shared/types'
 import { ActionType, actionStateKey, createColor, findActionState } from '~~/packages/shared/types'
 import { IconSource } from '~~/packages/shared/types/macro'
-import { isSelectable, type FaceSetting } from '~~/packages/shared/types/plugin'
+import { isSelectable, pickFace, type FaceSetting } from '~~/packages/shared/types/plugin'
 import { uuid } from '~~/packages/shared/uuid'
 import {
   faceSettingId,
+  allFaces,
+  facesFor,
   faceSettingsFor,
   useMacroFace,
   type BaseFaceSettings,
@@ -76,6 +86,8 @@ import ColorSetting from './face-settings/ColorSetting.vue'
 import StateIconSetting from './face-settings/StateIconSetting.vue'
 import TextSetting from './face-settings/TextSetting.vue'
 import SliderSetting from './face-settings/SliderSetting.vue'
+import IdleSetting from './face-settings/IdleSetting.vue'
+import PartsSetting from './face-settings/PartsSetting.vue'
 import PluginFaceSetting from './face-settings/PluginFaceSetting.vue'
 
 const GENERIC_ICON = 'ic:baseline-home'
@@ -142,20 +154,42 @@ function firstSelectableAction() {
 /** What the chosen action reports live with the chosen parameters, which picks the appearance editor. */
 const actionState = computed(() => findActionState(selectedAction.value?.states, actionParameters.value))
 const effectiveKind = computed(() => (selectedAction.value ? actionState.value?.kind : macro.value?.stateKind))
-/** The face the action names. An action missing from the catalog (its node is offline) keeps the saved one. */
-const selectedFaceId = computed(() =>
-  selectedAction.value
-    ? selectedAction.value.face
-    : selectedActionId.value === macro.value?.actionId
-      ? macro.value?.face
-      : undefined,
+/**
+ * The face the user picked, and the action it was picked for. Like
+ * `appearanceOwner`, a pick only counts while that action is still chosen, and
+ * only while the face can draw its state (parameters can change the kind).
+ */
+const chosenFace = ref<{ actionId: string; faceId: string } | undefined>()
+/** Faces that can draw the chosen action's state: the one it names first. */
+const faceOptions = computed(() =>
+  selectedAction.value ? facesFor(effectiveKind.value, selectedAction.value.face) : [],
 )
+/**
+ * The face the macro gets: the user's pick, else the one the action names,
+ * else the default for its kind. An action missing from the catalog (its node
+ * is offline) keeps the saved one.
+ */
+const selectedFaceId = computed(() => {
+  if (selectedAction.value) {
+    const chosen = chosenFace.value?.actionId === selectedActionId.value ? chosenFace.value.faceId : undefined
+    return pickFace(allFaces(), effectiveKind.value, selectedAction.value.face, chosen)
+  }
+  return selectedActionId.value === macro.value?.actionId ? macro.value?.face : undefined
+})
+const faceChoice = computed({
+  get: () => selectedFaceId.value,
+  set: (faceId) => {
+    if (faceId) chosenFace.value = { actionId: selectedActionId.value, faceId }
+  },
+})
 const standardSettings = {
   icon: IconSetting,
   colors: ColorSetting,
   stateIcons: StateIconSetting,
   text: TextSetting,
   slider: SliderSetting,
+  idle: IdleSetting,
+  parts: PartsSetting,
 }
 /** The editor component for a face setting. */
 function faceSettingComponent(setting: FaceSetting) {
@@ -206,6 +240,8 @@ watch(isOpen, (open) => {
   if (!open) return
   openCount.value++
   faceSettings.value = macro.value?.faceSettings ? clone(macro.value.faceSettings) : undefined
+  chosenFace.value =
+    macro.value?.actionId && macro.value.face ? { actionId: macro.value.actionId, faceId: macro.value.face } : undefined
   selectedNodeId.value = macro.value?.nodeId ?? store.localNode?.nodeId ?? ''
 
   if (macro.value) {

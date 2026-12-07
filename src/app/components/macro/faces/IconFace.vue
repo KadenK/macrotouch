@@ -48,8 +48,8 @@ const current = computed<BaseFaceSettings>(() => {
     iconColor: macro.iconColor,
     backgroundColor: macro.backgroundColor,
   }
-  // The editor, and a remote that has no reading yet, show the "off" state.
-  const value = mode === 'interact' && entry && entry.value !== null ? String(entry.value) : 'false'
+  // A remote with no reading yet, and the editor without a `preview`, show the "off" state.
+  const value = entry && entry.value !== null ? String(entry.value) : 'false'
   return {
     ...base,
     ...macro.stateAppearance?.[value],

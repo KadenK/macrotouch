@@ -7,7 +7,7 @@ export type ProtocolErrorCode = 'unsupported-protocol-version' | 'invalid-messag
  | 'bad-origin'
 /** The credential's role does not allow the role in `hello`. Fatal. */
  | 'wrong-role'
-/** A pair request arrived outside pairing mode: ask an editor to open the Pair page. */
+/** A pair request arrived outside pairing mode: ask an editor to open the pairing panel. */
  | 'pairing-closed'
 /** Another pair request is already pending. */
  | 'pairing-busy'

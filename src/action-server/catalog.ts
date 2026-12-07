@@ -30,9 +30,12 @@ export function toCatalog(host: PluginHost): ActionCatalog {
         ...(action.icon ? { icon: action.icon } : {}),
         ...(action.face
           ? {
-              face: (STANDARD_FACES as readonly string[]).includes(action.face)
-                ? `core/${action.face}`
-                : `${plugin.manifest.id}/${action.face}`,
+              // A bare id is a standard face or this plugin's own; a full id is used as is (another plugin's).
+              face: action.face.includes('/')
+                ? action.face
+                : (STANDARD_FACES as readonly string[]).includes(action.face)
+                  ? `core/${action.face}`
+                  : `${plugin.manifest.id}/${action.face}`,
             }
           : {}),
         ...(action.states

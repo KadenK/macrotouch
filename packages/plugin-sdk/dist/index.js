@@ -8,6 +8,13 @@ var ActionType = /* @__PURE__ */ ((ActionType2) => {
   return ActionType2;
 })(ActionType || {});
 
+// packages/shared/types/plugin.ts
+var PLUGIN_PACKAGE_LIMITS = { maxFiles: 500, maxTotalBytes: 20 * 1024 * 1024 };
+function shownFaceParts(macro, parts) {
+  const saved = macro.faceSettings?.parts ?? {};
+  return new Set(parts.filter((part) => saved[part.id] !== false).map((part) => part.id));
+}
+
 // packages/plugin-sdk/index.ts
 var definePlugin = (plugin) => plugin;
 var defineAction = (action) => action;
@@ -24,5 +31,6 @@ export {
   definePlugin,
   missing,
   notReady,
-  ok
+  ok,
+  shownFaceParts
 };

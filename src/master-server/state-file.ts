@@ -56,6 +56,12 @@ export class StateFile {
           macro.actionId = ids[macro.actionId]
           migrated = true
         }
+        // Now Playing reported text before it reported `media`; its macros were saved with the value face.
+        if (macro.actionId === 'core-media/nowPlaying' && macro.stateKind === 'text') {
+          macro.stateKind = 'media'
+          if (macro.face === 'core/value') delete macro.face
+          migrated = true
+        }
       }
       if (migrated) this.save(parsed)
       console.log('Loaded state from file')

@@ -9,8 +9,39 @@ import type { NodeId } from './node';
  * action only supplies {@link ActionAppearance} for visuals it owns outright,
  * such as album art.
  */
-/** The current reading of a stateful action, e.g. the system volume. */
+/** The current reading of a stateful action, e.g. the system volume. Also what a face may send back on a trigger. */
 export type ActionStateValue = boolean | number | string | null;
+/**
+ * A `media` reading: the track a player has loaded. Reported paused too, so a
+ * now-playing view can keep showing it; `null` in its place means no player.
+ *
+ * Kept to what changes per track or play state (no position), since a reading
+ * is resent whenever it differs.
+ */
+export interface MediaInfo {
+    title: string;
+    artist?: string;
+    album?: string;
+    /**
+     * Cover art a remote can load as-is: an `https:` URL, or a `data:` URL for
+     * art the player keeps in a local file.
+     */
+    artwork?: string;
+    playing: boolean;
+}
+/** Any JSON value. */
+export type JsonValue = string | number | boolean | null | JsonValue[] | {
+    [key: string]: JsonValue;
+};
+/**
+ * Any reading an action can report: JSON, whose shape its state's `kind`
+ * names (a boolean for `toggle`, a {@link MediaInfo} for `media`, anything for
+ * a plugin's own kind). Readings only travel out to remotes; what a remote
+ * sends back on a trigger stays an {@link ActionStateValue}.
+ */
+export type ActionStateReading = JsonValue | MediaInfo;
+/** Whether a reading is a {@link MediaInfo}. */
+export declare function isMediaInfo(value: unknown): value is MediaInfo;
 /** Per-reading overrides for how a macro cell should be drawn. */
 export interface ActionAppearance {
     label?: string;
@@ -44,7 +75,7 @@ export interface WatchedAction {
 export interface ActionStateEntry {
     key: ActionStateKey;
     nodeId: NodeId;
-    value: ActionStateValue;
+    value: ActionStateReading;
     appearance?: ActionAppearance;
     /** Epoch milliseconds, taken on the node that produced the reading. */
     updatedAt: number;
