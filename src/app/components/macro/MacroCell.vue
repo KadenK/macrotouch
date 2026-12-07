@@ -95,7 +95,7 @@ const {
   macroId?: string
   screenId?: string
   position?: Position
-  /** This macro is being resized, which keeps its border and handle showing. */
+  /** This macro is being resized, which keeps its handle showing. */
   resizing?: boolean
 }>()
 
@@ -327,15 +327,14 @@ function handleTrigger(value?: ActionStateValue) {
   }
 }
 
-/* A subtle border on hover, so the macro's edge shows even when it matches the background. */
+/* A faint constant border, so the macro's edge shows even when it matches the background; stronger on hover. */
 .resize-frame {
   position: absolute;
   inset: 0;
   border-radius: 8px;
   pointer-events: none;
-  box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.45);
-  opacity: 0;
-  transition: opacity 0.1s ease;
+  box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.18);
+  transition: box-shadow 0.1s ease;
 }
 
 /* Invisible grab zones on every edge and corner; only the bottom-right one draws a grip. */
@@ -381,8 +380,6 @@ function handleTrigger(value?: ActionStateValue) {
 .resize-zone--top-right,
 .resize-zone--bottom-left,
 .resize-zone--bottom-right {
-  right: 0;
-  bottom: 0;
   width: 20px;
   height: 20px;
   cursor: nwse-resize;
@@ -391,6 +388,11 @@ function handleTrigger(value?: ActionStateValue) {
     right 4px bottom 4px / 11px 11px no-repeat;
   opacity: 0;
   transition: opacity 0.1s ease;
+}
+
+.resize-zone--top-left {
+  top: 0;
+  left: 0;
 }
 
 .resize-zone--top-right {
@@ -405,9 +407,17 @@ function handleTrigger(value?: ActionStateValue) {
   cursor: nesw-resize;
 }
 
+.resize-zone--bottom-right {
+  right: 0;
+  bottom: 0;
+}
+
 .macro-container:hover:not(.macro-container--dragging) .resize-frame,
+.macro-container--resizing .resize-frame {
+  box-shadow: inset 0 0 0 1px rgb(128 128 128 / 0.55);
+}
+
 .macro-container:hover:not(.macro-container--dragging) .resize-zone--bottom-right,
-.macro-container--resizing .resize-frame,
 .macro-container--resizing .resize-zone--bottom-right {
   opacity: 1;
 }
