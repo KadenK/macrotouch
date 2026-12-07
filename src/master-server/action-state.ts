@@ -1,18 +1,18 @@
 import type { ActionStateMessage, WatchActions } from '../../packages/shared/protocol'
 import type { ActionStateEntry, ActionStateKey, MacroState, WatchedAction } from '../../packages/shared/types'
 import { actionStateKey } from '../../packages/shared/types/actionState'
-import type { NodeRegistry, NodeSocket } from './node-registry'
+import type { ActionServerRegistry, NodeSocket } from './action-server-registry'
 
 /**
  * Decides which actions each Action Server watches, and relays what they report.
  *
- * The watched set is every stateful action on a screen some controller is
- * viewing. It is recomputed whenever that could change — a controller moves or
+ * The watched set is every stateful action on a screen some remote is
+ * viewing. It is recomputed whenever that could change — a remote moves or
  * leaves, a command edits a macro, a node comes or goes — and a node is only
  * told when its own set actually changes.
  *
- * Every reading goes to every controller. The latest reading of each watched
- * action is kept, in memory only, so a controller that connects later gets it
+ * Every reading goes to every remote. The latest reading of each watched
+ * action is kept, in memory only, so a remote that connects later gets it
  * in its snapshot; it is dropped once the action stops being watched or its
  * node disconnects.
  */
@@ -23,7 +23,7 @@ export class ActionStateHub {
   private watching = new Map<NodeSocket, Set<ActionStateKey>>()
 
   constructor(
-    private readonly nodes: NodeRegistry,
+    private readonly nodes: ActionServerRegistry,
     private readonly getState: () => MacroState,
     private readonly viewedScreens: () => Iterable<string>,
     private readonly sendToControllers: (msg: ActionStateMessage) => void,
@@ -93,7 +93,7 @@ export class ActionStateHub {
     this.sendToControllers({ type: 'action-state', states: accepted })
   }
 
-  /** Clear a departed node's readings, and tell controllers they are now unknown. */
+  /** Clear a departed node's readings, and tell remotes they are now unknown. */
   private forget(socket: NodeSocket): void {
     const keys = this.watching.get(socket) ?? new Set()
     this.watching.delete(socket)

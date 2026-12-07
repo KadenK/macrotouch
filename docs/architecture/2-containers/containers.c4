@@ -21,7 +21,7 @@ model {
       technology 'Vue SPA'
     }
 
-    controller = webapp 'Mobile Controller' {
+    remote = webapp 'Remote' {
       description 'Shows macro screens on a phone or tablet'
       technology 'Vue SPA'
     }
@@ -75,7 +75,7 @@ model {
     electron -> editor 'shows' {
       technology 'BrowserWindow'
     }
-    electron -> controller 'shows the MacroPad window on this computer' {
+    electron -> remote 'shows the MacroPad window on this computer' {
       technology 'BrowserWindow'
     }
     electron -[call]-> desktopSettings 'reads/writes' {
@@ -84,7 +84,7 @@ model {
   }
 
   user -> macrotouch.editor 'edits macros'
-  user -> macrotouch.controller 'taps macros'
+  user -> macrotouch.remote 'taps macros'
   os -> macrotouch.master 'starts at login (optional, no tray)' {
     technology 'login item'
   }
@@ -102,7 +102,7 @@ views "2. Containers" {
       title 'pairs, loads pages and plugin faces, syncs edits, installs plugins, uploads and crops macro images'
       technology 'HTTP, WebSocket'
     }
-    include macrotouch.controller -> macrotouch.master with {
+    include macrotouch.remote -> macrotouch.master with {
       title 'pairs, loads pages and plugin faces, sends taps, gets live state, loads macro images'
       technology 'HTTP, WebSocket'
     }

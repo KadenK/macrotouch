@@ -31,9 +31,9 @@ model {
       technology 'pages/settings.vue'
     }
 
-    pair = ui 'PairPage' {
-      description 'Page where an editor turns pairing mode on, approves requests, and sees the number to match'
-      technology 'pages/editor/pair.vue'
+    pair = ui 'PairPanel' {
+      description 'Panel on the Devices page, opened with Pair a device: keeps pairing mode on while shown, approves requests, and shows the number to match'
+      technology 'components/devices/PairPanel.vue'
     }
 
     pluginsPage = ui 'PluginsPage' {
@@ -47,7 +47,7 @@ model {
     }
 
     devices = ui 'DevicesPage' {
-      description 'Page that lists paired devices to rename, set a default screen, or revoke, and mints enrollment tokens for action servers'
+      description 'Page that lists paired devices by role (editors, remotes, action servers) to rename, set remote settings, or revoke, and mints enrollment tokens for action servers'
       technology 'pages/editor/devices.vue'
     }
 
@@ -81,13 +81,13 @@ model {
     settings -[call]-> store 'read, updateSettings()'
   }
 
-  extend macrotouch.controller {
+  extend macrotouch.remote {
     ws = service 'MasterConnection' {
       description 'Connects to the master server and passes messages both ways'
       technology 'composables/useWebSocket.ts'
     }
 
-    store = service 'ControllerStore' {
+    store = service 'RemoteStore' {
       description 'Local copy of screens, macros, this device\'s settings, and live action state; sends taps to the master'
       technology 'Pinia'
     }
@@ -125,7 +125,7 @@ model {
   macrotouch.editor.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, commands, state-patch, catalogs, list-options, action-result, plugin-secrets, claim, pair-decision, resume-pairing, devices, update-device, revoke-device, create-enrollment-token' {
     technology 'WebSocket'
   }
-  macrotouch.controller.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, pair-request, pair-answer, view-screen, macro-trigger, state-patch, action-state' {
+  macrotouch.remote.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, pair-request, pair-answer, view-screen, macro-trigger, state-patch, action-state' {
     technology 'WebSocket'
   }
   macrotouch.editor.settings -[message]-> macrotouch.electron 'desktop settings' {
@@ -140,13 +140,13 @@ model {
   macrotouch.editor.screens -[message]-> macrotouch.master.http 'GET baked macro images' {
     technology 'HTTP'
   }
-  macrotouch.controller.cell -[message]-> macrotouch.master.http 'GET baked macro images' {
+  macrotouch.remote.cell -[message]-> macrotouch.master.http 'GET baked macro images' {
     technology 'HTTP'
   }
   macrotouch.editor.faces -[message]-> macrotouch.master.http 'GET plugin face code' {
     technology 'HTTP'
   }
-  macrotouch.controller.faces -[message]-> macrotouch.master.http 'GET plugin face code' {
+  macrotouch.remote.faces -[message]-> macrotouch.master.http 'GET plugin face code' {
     technology 'HTTP'
   }
 }
@@ -159,10 +159,10 @@ views "3. Components" {
     include -> macrotouch.editor ->
   }
 
-  view controller of macrotouch.controller {
-    title 'Mobile Controller'
-    description 'Boxes are code inside the controller web app. Arrows: solid = call, dashed = event, dotted = network.'
+  view remote of macrotouch.remote {
+    title 'Remote'
+    description 'Boxes are code inside the remote web app. Arrows: solid = call, dashed = event, dotted = network.'
     include *
-    include -> macrotouch.controller ->
+    include -> macrotouch.remote ->
   }
 }

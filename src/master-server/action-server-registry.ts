@@ -1,4 +1,4 @@
-import type { NodeHello } from '../../packages/shared/protocol'
+import type { ActionServerHello } from '../../packages/shared/protocol'
 import type { ActionCatalog, NodeId, NodeInfo } from '../../packages/shared/types/node'
 import { isSelectable } from '../../packages/shared/types/plugin'
 import { findActionState } from '../../packages/shared/types/action'
@@ -10,7 +10,7 @@ export type NodeSocket = {
 
 type Entry = { info: NodeInfo; catalog: ActionCatalog }
 
-export class NodeRegistry {
+export class ActionServerRegistry {
   private nodes = new Map<NodeSocket, Entry>()
   private listeners: Array<() => void> = []
 
@@ -19,7 +19,7 @@ export class NodeRegistry {
     this.listeners.push(listener)
   }
 
-  register(socket: NodeSocket, hello: NodeHello): void {
+  register(socket: NodeSocket, hello: ActionServerHello): void {
     this.nodes.set(socket, {
       info: {
         nodeId: this.nodes.get(socket)?.info.nodeId ?? hello.nodeId,

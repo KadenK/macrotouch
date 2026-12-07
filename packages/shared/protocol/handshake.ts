@@ -1,3 +1,4 @@
+import type { DeviceInfo } from '../types/device'
 import type { ActionCatalog, NodeId, NodeInfo } from '../types/node'
 import type { NodePluginInfo } from './plugins'
 import type { ActionStateEntry, ActionStateKey } from '../types/actionState'
@@ -13,31 +14,32 @@ import type { OSPlatform } from '../platform'
 interface HelloBase {
   type: 'hello'
   protocolVersion: number
-  /**
-   * The pairing token, required of clients connecting from another device.
-   *
-   * Connections from this computer are accepted without one, so the desktop
-   * editor and the MacroPad window never carry it. A remote client that sends
-   * no token, or a stale one, is refused with `invalid-token` (MAC-31).
-   */
-  token?: string
 }
 
-/** The desktop editor: builds screens and macros. */
+/**
+ * An editor: builds screens and macros, approves pairings, manages devices.
+ *
+ * Browsers carry no secret in `hello`: their credential is the `mt_device`
+ * cookie on the websocket upgrade, and the master checks the role against that
+ * device's record (`not-paired`, `wrong-role`).
+ */
 export type EditorHello = HelloBase & {
   role: 'editor'
 }
 
-/** A phone or tablet running the controller. */
-export type ControllerHello = HelloBase & {
-  role: 'controller'
+/** A touch device running the runtime screen. An editor's credential may also connect as a remote. */
+export type RemoteHello = HelloBase & {
+  role: 'remote'
   /** The screen already in view, when the client is reconnecting. */
   screenId?: string
 }
 
 /** An Action Server, announcing itself and what it can run. */
-export type NodeHello = HelloBase & {
-  role: 'node'
+export type ActionServerHello = HelloBase & {
+  role: 'action-server'
+  /** Its own secret, issued once at enrollment (`enrolled`). */
+  secret: string
+  /** Must match the node id bound to its record at enrollment. */
   nodeId: NodeId
   label: string
   platform: OSPlatform
@@ -48,7 +50,7 @@ export type NodeHello = HelloBase & {
   local?: boolean
 }
 
-export type Hello = EditorHello | ControllerHello | NodeHello
+export type Hello = EditorHello | RemoteHello | ActionServerHello
 
 export type ProtocolRole = Hello['role']
 
@@ -56,8 +58,9 @@ export type ProtocolRole = Hello['role']
  * The master's reply to a client `hello`: everything that client needs before
  * it can render.
  *
- * `catalogs` and `pairingToken` are sent to editors only. `actionState` is sent
- * to controllers, and omitted while no Action Server could produce it — an
+ * `catalogs` and `devices` are sent to editors only. A remote's `state` holds
+ * only the screens (and their macros) it may see. `actionState` is sent
+ * to remotes, and omitted while no Action Server could produce it — an
  * absent field means "not available", an empty one would mean "nothing to
  * show", and those are different. An action server usually registers after an
  * editor connects, so editors also get {@link CatalogsMessage} when the set of
@@ -71,15 +74,13 @@ export interface Snapshot {
   catalogs?: Record<NodeId, ActionCatalog>
   /** Editor only. The connected nodes, for labels, platforms and which one is local. */
   nodes?: NodeInfo[]
+  /** Editors and remotes: this device's own record. */
+  device?: DeviceInfo
+  /** Editor only. Every paired device, without secrets. */
+  devices?: DeviceInfo[]
   /**
-   * Editor only. The token a remote client needs, so the connect page can put
-   * it in the URL it advertises. Sent to local editors only — an editor that
-   * had to present a token to get here already knows it.
-   */
-  pairingToken?: string
-  /**
-   * Controller only. The latest reading of each watched action — one on a
-   * screen some controller is viewing. Absent while no Action Server is connected.
+   * Remote only. The latest reading of each watched action — one on a
+   * screen some remote is viewing. Absent while no Action Server is connected.
    */
   actionState?: Record<ActionStateKey, ActionStateEntry>
 }

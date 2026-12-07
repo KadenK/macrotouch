@@ -5,10 +5,9 @@ import type { RequestId } from './actions'
 /**
  * Plugin messages. Guide: `docs/plugin-system.md`.
  *
- * Installing and secrets are accepted from the local editor only, like
- * `regenerate-token`. Enabling, disabling, removing and settings are ordinary
- * state commands (`update-plugin`, `delete-plugin`) with the same local-editor
- * restriction.
+ * Installing and secrets are accepted from any paired editor (all editors are
+ * equal). Enabling, disabling, removing and settings are ordinary state
+ * commands (`update-plugin`, `delete-plugin`), editor-only like every command.
  */
 
 /**

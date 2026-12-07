@@ -1,5 +1,5 @@
 <template>
-  <NuxtLink :to="to" class="nav-tab" active-class="nav-tab--active">
+  <NuxtLink :to="to" class="nav-tab" exact-active-class="nav-tab--active">
     <slot />
   </NuxtLink>
 </template>

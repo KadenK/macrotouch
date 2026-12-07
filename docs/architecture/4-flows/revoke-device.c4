@@ -13,9 +13,9 @@ views "4. Flows" {
     macrotouch.master.gateway -> macrotouch.master.gateway 'close that device\'s sockets'
     macrotouch.master.gateway -> macrotouch.editor.ws 'devices: updated list'
 
-    macrotouch.controller.ws -> macrotouch.master.gateway 'hello (revoked credential)'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'hello (revoked credential)'
     macrotouch.master.gateway -> macrotouch.master.devices 'authenticate(cookie)'
-    macrotouch.master.gateway -> macrotouch.controller.ws 'error: revoked'
-    macrotouch.controller.ws -> macrotouch.controller.start 'back to the start page'
+    macrotouch.master.gateway -> macrotouch.remote.ws 'error: revoked'
+    macrotouch.remote.ws -> macrotouch.remote.start 'back to the start page'
   }
 }

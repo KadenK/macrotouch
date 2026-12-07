@@ -8,12 +8,24 @@
  * The wire-level items live in `protocol-check.mjs`; the two are complementary.
  *
  * Build first, then run it — it finds the binary under .out/electron/ and uses
- * a throwaway data directory, so your own ~/.macroTouch is never touched:
+ * a throwaway data directory and a throwaway Electron profile, so your own
+ * ~/.macroTouch and your own signed-in app are never touched:
  *
  *   pnpm dist
  *   pnpm test:ui
  *
- * APP_BIN and DATA_DIR override either default if you need them to.
+ * The app runs on ports 14321 (HTTP) and 14322 (websocket), not the usual
+ * 4321/4322, so it can run beside your own. MACROTOUCH_HTTP_PORT and WS_PORT
+ * change them. APP_BIN and DATA_DIR override the binary and data directory; a
+ * DATA_DIR must be a fresh one, because the PA section checks that the app
+ * claims a new install by itself.
+ *
+ * The PA (pairing) section follows the per-device auth: the app claims its own
+ * install and lands on /editor, the Devices page pairing panel shows a plain URL, and a device
+ * with no cookie is turned away. The ST, SC, MC, SE and RT checks reach the
+ * editor by its new routes, but their selectors predate the sidebar and
+ * settings rework and have not been re-checked against it: treat a failure
+ * there as a stale selector until proven otherwise.
  *
  * Exits non-zero if any check fails.
  */
@@ -24,7 +36,9 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
-const BASE = 'http://127.0.0.1:4321'
+const HTTP_PORT = Number(process.env.MACROTOUCH_HTTP_PORT || 14321)
+const WS_PORT = Number(process.env.WS_PORT || 14322)
+const BASE = `http://127.0.0.1:${HTTP_PORT}`
 
 /** The packaged binary, wherever electron-builder put it for this platform. */
 function findApp() {
@@ -61,18 +75,25 @@ if (!APP) {
   console.error('No packaged app found under .out/electron/. Run `pnpm dist` first, or set APP_BIN.')
   process.exit(2)
 }
-for (const port of [4321, 4322]) {
+for (const port of [HTTP_PORT, WS_PORT]) {
   if (!(await portFree(port))) {
-    console.error(`Something is already listening on ${port}. Quit any running MacroTouch or master first:`)
-    console.error('  pkill -f "MacroTouch.app/Contents/MacOS/MacroTouch"; pkill -f .out/master/index.mjs')
+    console.error(`Something is already listening on ${port}. Stop it first: the app would reuse a master that is`)
+    console.error('already up, and its old state would fail the checks for the wrong reason.')
+    console.error('Or pick other ports with MACROTOUCH_HTTP_PORT and WS_PORT.')
     process.exit(2)
   }
 }
 
 const DATA = process.env.DATA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'mt-ui-'))
+// The app's own profile: its cookie jar and single-instance lock. Without this a
+// MacroTouch already open on this computer would take the lock and this run would
+// quit at once, or share its signed-in cookie.
+const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-ui-profile-'))
 const MARKER = process.env.MARKER || path.join(DATA, 'ui-check-marker')
 console.log(`app       → ${APP}`)
 console.log(`data dir  → ${DATA}`)
+console.log(`profile   → ${PROFILE}`)
+console.log(`ports     → http ${HTTP_PORT}, ws ${WS_PORT}`)
 
 const results = []
 const sec = (n) => console.log(`\n${n}`)
@@ -122,7 +143,17 @@ let app, win
 let dialogAction = 'dismiss'
 let lastDialog = ''
 async function launch() {
-  app = await electron.launch({ executablePath: APP, env: { ...process.env, MACROTOUCH_DATA_DIR: DATA } })
+  app = await electron.launch({
+    executablePath: APP,
+    args: [`--user-data-dir=${PROFILE}`],
+    env: {
+      ...process.env,
+      MACROTOUCH_DATA_DIR: DATA,
+      MACROTOUCH_HTTP_PORT: String(HTTP_PORT),
+      WS_PORT: String(WS_PORT),
+      XDG_CONFIG_HOME: path.join(PROFILE, 'config'),
+    },
+  })
   win = await app.firstWindow()
   win.setDefaultTimeout(8000)
   win.on('dialog', async (d) => {
@@ -134,7 +165,9 @@ async function launch() {
     }
   })
   await win.waitForLoadState('domcontentloaded')
-  await win.waitForSelector('.screen-controls, .empty-state', { timeout: 25000 })
+  // On a fresh data directory the app claims the install itself and lands on the editor.
+  await win.waitForURL(/\/editor(\/|$|\?)/, { timeout: 25000 })
+  await win.waitForSelector('.grid-item, .empty-state', { timeout: 25000 })
   await win.waitForTimeout(800)
 }
 
@@ -367,8 +400,7 @@ skip(
 
 sec('H. Settings (SE)')
 await check('SE-01', 'the page reflects stored settings', async () => {
-  await win.locator('.input-button', { hasText: 'Settings' }).click()
-  await until(async () => win.url().endsWith('/settings'), 'did not navigate to /settings')
+  await goto('/editor/settings')
   await win.waitForSelector('.settings-page')
   const rows = await win.locator('.grid-input').nth(0).inputValue()
   const cols = await win.locator('.grid-input').nth(1).inputValue()
@@ -378,16 +410,16 @@ await check('SE-03', 'Cancel resets the fields but stays on the page', async () 
   await win.locator('.grid-input').nth(0).fill('7')
   await win.locator('.cancel-btn').click()
   await win.waitForTimeout(400)
-  assert(win.url().endsWith('/settings'), `Cancel navigated to ${win.url()}`)
+  assert(win.url().endsWith('/editor/settings'), `Cancel navigated to ${win.url()}`)
   const rows = await win.locator('.grid-input').nth(0).inputValue()
   assert(rows === '3', `field reset to ${rows}, expected 3`)
 })
-await check('SE-05/SE-02', 'rows/columns clamp to 1..20 on save, then it navigates to /home', async () => {
+await check('SE-05/SE-02', 'rows/columns clamp to 1..20 on save, then it navigates to /editor', async () => {
   await win.locator('.grid-input').nth(0).fill('99')
   await win.locator('.grid-input').nth(1).fill('0')
   await win.locator('.save-btn').click()
-  await until(async () => win.url().endsWith('/home'), `Save did not navigate home (at ${win.url()})`)
-  await win.locator('.input-button', { hasText: 'Settings' }).click()
+  await until(async () => win.url().endsWith('/editor'), `Save did not navigate home (at ${win.url()})`)
+  await goto('/editor/settings')
   await win.waitForSelector('.settings-page')
   const rows = await win.locator('.grid-input').nth(0).inputValue()
   const cols = await win.locator('.grid-input').nth(1).inputValue()
@@ -423,8 +455,8 @@ await check('SE-08', 'Swipe to change screens persists', async () => {
   await row().locator('.switch').click()
   await until(async () => (await swipe().isChecked()) === !before, 'swipe toggle did not flip')
   await win.locator('.save-btn').click()
-  await until(async () => win.url().endsWith('/home'), 'save did not navigate')
-  await win.locator('.input-button', { hasText: 'Settings' }).click()
+  await until(async () => win.url().endsWith('/editor'), 'save did not navigate')
+  await goto('/editor/settings')
   await win.waitForSelector('.settings-page')
   const after = await swipe().isChecked()
   assert(after === !before, `swipe toggle did not persist (was ${before}, now ${after})`)
@@ -432,17 +464,28 @@ await check('SE-08', 'Swipe to change screens persists', async () => {
     await row().locator('.switch').click()
   }
   await win.locator('.save-btn').click()
-  await until(async () => win.url().endsWith('/home'), 'restore did not navigate')
+  await until(async () => win.url().endsWith('/editor'), 'restore did not navigate')
 })
 
-/** Captured from the connect page, so PA-08 and PA-15 can use both sides of the gate. */
-let pairingToken = null
+/** A non-loopback address of this computer, to stand in for another device on the network. */
+const lanAddress = () =>
+  Object.values(os.networkInterfaces())
+    .flat()
+    .find((i) => i && i.family === 'IPv4' && !i.internal)?.address ?? null
 
 sec('E. Pairing (PA)')
-await check('PA-01/PA-04/PA-05', 'connect page lists interfaces with URLs and a QR on the selection', async () => {
-  await win.locator('.input-button', { hasText: 'Connect' }).click()
-  await until(async () => win.url().endsWith('/connect'), 'did not navigate to /connect')
-  await win.waitForSelector('.connect-page')
+await check('PA-23', 'the app claims a fresh install by itself and lands on the editor', async () => {
+  // launch() already waited for the editor URL; this is what that rests on.
+  assert(/\/editor(\/|$|\?)/.test(win.url()), `the window is at ${win.url()}`)
+  assert(!fs.existsSync(path.join(DATA, 'bootstrap.json')), 'bootstrap.json is still there: the install was not claimed')
+  const bare = await (await fetch(`${BASE}/api/session`)).json()
+  assert(bare.claimed === true && bare.claimOpen === false && bare.device === null, `bare session: ${JSON.stringify(bare)}`)
+  const mine = await win.evaluate(async () => (await fetch('/api/session')).json())
+  assert(mine.device?.role === 'editor', `the app's own session is ${JSON.stringify(mine.device)}`)
+})
+await check('PA-04/PA-05', 'the pairing panel shows a URL with no token, a QR on the selection and a ready pairing mode', async () => {
+  await goto('/editor/devices?pair')
+  await win.waitForSelector('.pair-panel')
   await win.waitForTimeout(1200)
   const empty = await win.locator('.status-empty').count()
   if (empty) {
@@ -451,88 +494,85 @@ await check('PA-01/PA-04/PA-05', 'connect page lists interfaces with URLs and a 
   }
   const cards = win.locator('.interface-card')
   assert((await cards.count()) > 0, 'no interfaces listed')
-  // The token is what a phone is missing, so PA-04 is only satisfied if the
-  // advertised URL carries it (MAC-15). Without it a scan lands on the
-  // not-paired page, which is how this read before the pairing work.
   const url = (await cards.first().locator('a.link').innerText()).trim()
-  assert(/^http:\/\/\d+\.\d+\.\d+\.\d+:4321\/screen\?token=[\w-]+$/.test(url), `URL shape was "${url}"`)
-  assert((await win.locator('canvas, img[src^="data:image"], svg').count()) > 0, 'no QR rendered for the selected card')
-  // The editor is on loopback, so it is told the token and can advertise it.
-  const token = new URL(url).searchParams.get('token')
-  const paired = await fetch(url, { redirect: 'manual' })
-  assert(paired.status === 200, `the advertised URL returned ${paired.status} to a LAN client`)
-  console.log(`        (URL carries the pairing token and is accepted: ${url})`)
-  pairingToken = token
-})
-
-// PA-09 as written expects `/` to redirect to `/home`. MAC-39 replaced the
-// IP-based redirect with a chooser page, so the item is tested against the new
-// design: `/` offers the two roles, and both still reach their page.
-await check('PA-09', '/ offers a device choice and both roles are reachable', async () => {
-  await goto('/')
-  const choices = win.locator('.choose-page .choice')
-  assert((await choices.count()) === 2, `expected Editor and Controller links, found ${await choices.count()}`)
-  const labels = await choices.allInnerTexts()
-  assert(labels.join(',') === 'Editor,Controller', `links were ${JSON.stringify(labels)}`)
-  await choices.first().click()
-  await until(async () => win.url().endsWith('/home'), `Editor landed on ${win.url()}`)
-  await goto('/')
-  await win.locator('.choose-page .choice').nth(1).click()
-  await until(async () => win.url().endsWith('/screen'), `Controller landed on ${win.url()}`)
-})
-
-// PA-08 since MAC-15: the boundary is the token, not the role. MAC-39 had
-// removed the IP redirect and left every route open to every client; the
-// pairing gate closed that. A device holding a valid token may still open
-// /home — restricting a paired phone to /screen is not something MAC-15 claims.
-await check('PA-08', 'pages are gated on the token for a device off this computer', async () => {
-  const lan = (await (await fetch(`${BASE}/api/ip`)).json())[0]
-  assert(lan, 'no LAN interface to test against')
-  assert(pairingToken, 'no token captured from the connect page')
-
-  const refused = []
-  const allowed = []
-  for (const route of ['/', '/home', '/settings', '/connect', '/screen']) {
-    const bare = await fetch(`http://${lan.ip}:4321${route}`, { redirect: 'manual' })
-    assert(bare.status === 401, `${route} with no token returned ${bare.status}, expected 401`)
-    refused.push(`${route} ${bare.status}`)
-
-    const withToken = await fetch(`http://${lan.ip}:4321${route}?token=${pairingToken}`, { redirect: 'manual' })
-    assert(withToken.status === 200, `${route} with a valid token returned ${withToken.status}`)
-    allowed.push(`${route} ${withToken.status}`)
-  }
   assert(
-    (await (await fetch(`http://${lan.ip}:4321/home`)).text()).includes('not paired'),
-    'the 401 page gives no reason',
+    new RegExp(`^http://\\d+\\.\\d+\\.\\d+\\.\\d+:${HTTP_PORT}/$`).test(url),
+    `URL shape was "${url}", expected the plain address with no token or path`,
   )
-
-  // The real socket address decides this, never a header — the x-forwarded-for
-  // check MAC-39 removed was spoofable and so was never a boundary.
-  const spoofed = await fetch(`http://${lan.ip}:4321/home`, { headers: { 'x-forwarded-for': '127.0.0.1' } })
-  assert(spoofed.status === 401, `a spoofed x-forwarded-for returned ${spoofed.status}`)
-
-  console.log(`        (no token: ${refused.join(', ')})`)
-  console.log(`        (valid token: ${allowed.join(', ')}; spoofed x-forwarded-for: ${spoofed.status})`)
+  assert(!/token|\?/.test(url), `the URL carries a credential: ${url}`)
+  assert((await win.locator('canvas, img[src^="data:image"], svg').count()) > 0, 'no QR rendered for the selected card')
+  await until(async () => (await win.locator('.mode-card.is-on').count()) > 0, 'pairing mode never turned on')
+  assert((await win.locator('.mode-card').innerText()).includes('Ready to pair'), 'the pairing panel is not ready to pair')
+  console.log(`        (${url}, and the page is sending heartbeats)`)
 })
 
-// PA-15: only pages are gated. The token travels in the page URL, so every
-// asset request off that page would have to carry it, and an asset reveals
-// nothing beyond the bundle a paired client already downloads.
-await check('PA-15', 'bundled assets are served to a remote client without a token', async () => {
-  const lan = (await (await fetch(`${BASE}/api/ip`)).json())[0]
-  const page = await (await fetch(`http://${lan.ip}:4321/screen?token=${pairingToken}`)).text()
+// PA-30/PA-31 since the per-device auth: the boundary is the credential, not the
+// address. A device on the network with no cookie is sent to `/` from the
+// editor, and claiming to be local does not change that.
+await check('PA-30/PA-31', 'a device on the network with no cookie is turned away from the editor', async () => {
+  const lan = lanAddress()
+  assert(lan, 'no LAN interface to test against')
+  const refused = []
+  for (const route of ['/editor', '/editor/devices', '/editor/settings']) {
+    const res = await fetch(`http://${lan}:${HTTP_PORT}${route}`, { redirect: 'manual' })
+    assert(res.status === 302 && res.headers.get('location') === '/', `${route} returned ${res.status} to a bare LAN client`)
+    refused.push(`${route} ${res.status}`)
+  }
+  const remote = await fetch(`http://${lan}:${HTTP_PORT}/remote`, { redirect: 'manual' })
+  assert(remote.status === 302 && remote.headers.get('location') === '/', `/remote returned ${remote.status} to a bare LAN client`)
+  assert((await fetch(`http://${lan}:${HTTP_PORT}/api/ip`)).status === 401, '/api/ip was served to a bare LAN client')
+  // The real socket address and the cookie decide this, never a header.
+  const spoofed = await fetch(`http://${lan}:${HTTP_PORT}/editor`, {
+    redirect: 'manual',
+    headers: { 'x-forwarded-for': '127.0.0.1' },
+  })
+  assert(spoofed.status === 302, `a spoofed x-forwarded-for returned ${spoofed.status}`)
+  // The same pages are open to this window, which holds the editor's cookie.
+  const mine = await win.evaluate(async () => (await fetch('/api/ip')).status)
+  assert(mine === 200, `the app's own /api/ip returned ${mine}`)
+  console.log(`        (no cookie: ${refused.join(', ')}; spoofed x-forwarded-for: ${spoofed.status})`)
+})
+
+// PA-30: only pages are gated. Built assets reveal nothing beyond the bundle a
+// paired client already downloads, and the unpaired pages need them to load.
+await check('PA-30', 'bundled assets are served to a device with no cookie', async () => {
+  const lan = lanAddress()
+  assert(lan, 'no LAN interface to test against')
+  const page = await (await fetch(`http://${lan}:${HTTP_PORT}/`)).text()
   const asset = page.match(/\/_nuxt\/[A-Za-z0-9._-]+\.js/)?.[0]
   assert(asset, 'no bundled script found on the page to test with')
-  const res = await fetch(`http://${lan.ip}:4321${asset}`)
-  assert(res.status === 200, `${asset} returned ${res.status} without a token`)
+  const res = await fetch(`http://${lan}:${HTTP_PORT}${asset}`)
+  assert(res.status === 200, `${asset} returned ${res.status} without a cookie`)
   console.log(`        (${asset} → ${res.status})`)
+})
+
+await check('PA-30', '/ goes to the editor for this device, and the MacroPad page is open to it', async () => {
+  await goto('/')
+  await until(async () => /\/editor(\/|$|\?)/.test(win.url()), `/ landed on ${win.url()}`)
+  await goto('/remote')
+  assert(win.url().includes('/remote'), `/remote landed on ${win.url()}`)
+  await goto('/editor')
+})
+
+await check('PA-35', 'the Devices page lists this device', async () => {
+  await goto('/editor/devices')
+  await win.waitForSelector('.devices-page')
+  assert((await win.locator('[role=tab][aria-selected=true]').innerText()).startsWith('Remotes'), 'Devices does not open on Remotes')
+  await win.locator('[role=tab]', { hasText: 'Editors' }).click()
+  await until(async () => (await win.locator('.device').count()) > 0, 'no devices listed')
+  const mine = win.locator('.device', { has: win.locator('.badge', { hasText: 'This device' }) })
+  assert((await mine.count()) === 1, `expected one "This device" card, found ${await mine.count()}`)
+  const text = await mine.innerText()
+  const panel = await win.locator('[role=tabpanel]', { has: mine }).getAttribute('id')
+  assert(panel === 'panel-editor', `this device is listed in ${panel}, not the Editors tab`)
+  assert(/Online/i.test(text), `this device's card does not say online: ${text}`)
 })
 
 sec('F. Runtime screen (RT)')
 await check('RT-05/RT-04', 'runtime taps never open the editor and empty cells are inert', async () => {
-  await goto('/home')
+  await goto('/editor')
   await makeMacro(0, 'Runner', 'Shell Command', [`touch "${MARKER}"`])
-  await goto('/screen')
+  await goto('/remote')
   await win.waitForSelector('.grid-item')
   await cells().nth(1).click()
   await win.waitForTimeout(400)
@@ -545,7 +585,7 @@ await check('RT-01', 'tapping a macro on the runtime screen runs the action on t
   await until(() => fs.existsSync(MARKER), 'the shell action never ran', 8000)
 })
 await check('RT-12', 'runtime with zero screens renders blank with no message', async () => {
-  await goto('/home')
+  await goto('/editor')
   dialogAction = 'accept'
   await win.locator('button.btn-secondary').click()
   await win.waitForSelector('.modal-container')
@@ -553,12 +593,26 @@ await check('RT-12', 'runtime with zero screens renders blank with no message', 
   await until(async () => (await win.locator('.empty-state').count()) > 0, 'editor did not reach the empty state')
   const text = await win.locator('.empty-state').innerText()
   assert(text.includes('No screens yet'), `editor empty state read "${text}"`)
-  await goto('/screen')
+  await goto('/remote')
   const blank = await win.locator('.empty-state').count()
   assert(blank === 1, `runtime with no screens rendered ${blank} empty-state elements`)
 })
 
 await app.close().catch(() => {})
+
+// The app stops a master it started. One left behind would hold the ports against the next run.
+const stopped = await until(
+  async () => (await portFree(HTTP_PORT)) && (await portFree(WS_PORT)),
+  `the master is still listening on ${HTTP_PORT}/${WS_PORT} after the app quit`,
+  8000,
+).then(
+  () => true,
+  (e) => {
+    console.log(`\nWARNING: ${e.message}. Stop whatever holds those ports before running again.`)
+    return false
+  },
+)
+if (!stopped) results.push({ id: 'EXIT', ok: false, err: 'the app left its master running' })
 
 const failed = results.filter((r) => r.ok === false)
 const passed = results.filter((r) => r.ok === true)

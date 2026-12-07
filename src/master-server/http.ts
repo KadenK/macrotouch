@@ -7,16 +7,18 @@ import { ImageError, bakedContentType, originalContentType, type MacroImages } f
 import { BAKED_FILE_RE, IMAGE_ID_RE } from './image-ids'
 import { IMAGE_LIMITS } from '../../packages/shared/types/macro'
 import { isSafePluginPath } from '../../packages/shared/types/plugin'
-import { isLoopback, type PairingToken } from './pairing'
+import type { PairingService } from './pairing'
+import { DeviceStore, cookieSecret, deviceInfo, validOrigin } from './devices'
 
 /**
  * Serves the built web apps and this computer's IP addresses.
  *
  * Plain Node, no framework: the master runs as its own process.
  *
- * Pages are gated on the pairing token for requests from another device
- * (MAC-31). Before this, every route was served to everyone, so a phone that
- * typed `/home` or `/settings` by hand reached the editor (PA-08).
+ * Pages and user data are gated on the `mt_device` cookie, by the role of the
+ * device record behind it, never by the request's address: `/editor/*` needs an
+ * editor, `/remote` a remote or editor, and `/` sends a paired device to its
+ * page. Built assets and plugin code stay open. See docs/auth-rework-plan.md.
  */
 
 const MIME: Record<string, string> = {
@@ -56,56 +58,13 @@ export function listAddresses(): Address[] {
   return addresses.sort((a, b) => priority(a.name) - priority(b.name))
 }
 
-/**
- * Pages, as opposed to the assets they pull in.
- *
- * Only these are gated. Scripts, styles and images stay open: the token lives
- * in the page URL, every asset request a browser makes off that page would have
- * to carry it, and an asset reveals nothing a client could not get by reading
- * the app bundle it is already allowed to download.
- */
-const isPageRequest = (pathname: string) => {
-  const ext = path.extname(pathname).toLowerCase()
-  return ext === '' || ext === '.html'
-}
-
-const DENIED_PAGE = `<!doctype html>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Not paired</title>
-<style>
-  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; display: grid; place-items: center;
-         min-height: 100vh; padding: 24px; text-align: center; color: #1a1a1a; background: #fafafa; }
-  h1 { font-size: 1.25rem; margin: 0 0 8px; }
-  p { margin: 0; color: #555; max-width: 32ch; }
-</style>
-<h1>This device is not paired</h1>
-<p>Open the Connect page on the host computer and scan the QR code again.</p>
-`
-
-/** A browser page on this computer (the dev UI runs on another port) or no page at all (curl, Electron). */
-const isLocalOrigin = (origin: string | undefined) => {
-  if (!origin) return true
-  try {
-    const host = new URL(origin).hostname
-    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
-  } catch {
-    return false
-  }
-}
-
-const IMAGE_CORS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'content-type, x-pairing-token',
-  'Access-Control-Max-Age': '600',
-}
+const IMAGE_CORS = {}
 
 /** Headers that stop an image from ever being treated as a page, whatever it contains. */
 const IMAGE_SAFETY = {
   'X-Content-Type-Options': 'nosniff',
   'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-  'Cross-Origin-Resource-Policy': 'cross-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
 }
 
 const sendJson = (res: http.ServerResponse, status: number, body: unknown, headers: http.OutgoingHttpHeaders = {}) => {
@@ -153,9 +112,12 @@ const readBody = (req: http.IncomingMessage, res: http.ServerResponse, limit: nu
 export function startHttpServer(
   port: number,
   staticDir: string,
-  pairing: PairingToken,
-  plugins: PluginRegistry,
-  images: MacroImages,
+  {
+    devices,
+    pairing,
+    plugins,
+    images,
+  }: { devices: DeviceStore; pairing: PairingService; plugins: PluginRegistry; images: MacroImages },
 ) {
   const root = path.resolve(staticDir)
 
@@ -282,32 +244,75 @@ export function startHttpServer(
   }
 
   const server = http.createServer((req, res) => {
-    const { pathname, searchParams } = new URL(req.url ?? '/', 'http://localhost')
-
-    if (pathname === '/api/ip') {
-      // Open to any origin so a web app served from elsewhere can ask a remote master.
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' })
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify(listAddresses()))
-      return
+    const { pathname } = new URL(req.url ?? '/', 'http://localhost')
+    const secret = cookieSecret(req.headers.cookie)
+    const device = devices.authenticate(secret)
+    const isEditor = () => device?.role === 'editor'
+    const isBrowser = () => device?.role === 'editor' || device?.role === 'remote'
+    const cookie = (value: string) =>
+      `mt_device=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`
+    const redirect = (target: string) => {
+      res.writeHead(302, { Location: target })
+      res.end()
     }
 
-    // The real socket address, not a header. `x-forwarded-for` is supplied by
-    // the client and can say anything.
-    const local = isLoopback(req.socket.remoteAddress)
-
-    // Custom macro images. Handled before everything else: the page gate below
-    // would treat the extensionless original URLs as pages.
+    if (pathname === '/api/health' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true })
+      return
+    }
+    if (pathname === '/api/session' && req.method === 'GET') {
+      sendJson(res, 200, {
+        claimed: devices.hasEditor(),
+        claimOpen: pairing.claimOpen,
+        pairingMode: pairing.mode.on,
+        device: device ? deviceInfo(device) : null,
+      })
+      return
+    }
+    if (pathname === '/api/pair/complete' && req.method === 'POST') {
+      if (!validOrigin(req.headers.origin, req.headers.host)) {
+        sendJson(res, 403, { error: 'bad-origin' })
+        return
+      }
+      void (async () => {
+        const body = await readBody(req, res, 4096)
+        if (!body) return
+        let ticket: unknown
+        try {
+          ticket = JSON.parse(body.toString()).ticket
+        } catch {
+          sendJson(res, 400, { error: 'invalid-message' })
+          return
+        }
+        const result = typeof ticket === 'string' ? pairing.completeTicket(ticket) : undefined
+        if (!result) {
+          sendJson(res, 401, { error: 'pair-failed' })
+          return
+        }
+        sendJson(res, 200, { device: deviceInfo(result.record) }, { 'Set-Cookie': cookie(result.secret) })
+      })()
+      return
+    }
+    if (pathname === '/api/ip' && req.method === 'GET') {
+      if (!isEditor()) sendJson(res, 401, { error: 'not-paired' })
+      else sendJson(res, 200, listAddresses())
+      return
+    }
     if (pathname.startsWith('/api/macro-image') || pathname.startsWith('/macro-images/')) {
-      // An editor is on this computer (and, if a web page, one served from here) or holds the token.
-      const isEditor = () => {
-        const token = req.headers['x-pairing-token']
-        return (
-          (local && isLocalOrigin(req.headers.origin)) ||
-          pairing.verify(searchParams.get('token')) ||
-          pairing.verify(Array.isArray(token) ? token[0] : token)
-        )
+      if (!validOrigin(req.headers.origin, req.headers.host)) {
+        sendJson(res, 403, { error: 'bad-origin' })
+        return
+      }
+      if (pathname.startsWith('/macro-images/baked/') ? !isBrowser() : !isEditor()) {
+        sendJson(res, 401, { error: 'not-paired' })
+        return
       }
       void handleImageRequest(req, res, pathname, isEditor)
+      return
+    }
+    if (pathname.startsWith('/api/')) {
+      if (!device) sendJson(res, 401, { error: 'not-paired' })
+      else sendJson(res, 404, { error: 'not-found' })
       return
     }
 
@@ -340,11 +345,34 @@ export function startHttpServer(
       return
     }
 
-    if (!local && isPageRequest(pathname)) {
-      if (!pairing.verify(searchParams.get('token'))) {
-        console.warn(`[Pairing] refused ${pathname} from ${req.socket.remoteAddress ?? 'unknown'}`)
-        res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' })
-        res.end(req.method === 'HEAD' ? undefined : DENIED_PAGE)
+    const ext = path.extname(pathname).toLowerCase()
+    const page = !ext || ext === '.html'
+    if (page) {
+      if (device && secret) res.setHeader('Set-Cookie', cookie(secret))
+      if (pathname === '/' && isEditor()) {
+        redirect('/editor')
+        return
+      }
+      if (pathname === '/' && device?.role === 'remote') {
+        redirect('/remote')
+        return
+      }
+      if ((pathname === '/editor' || pathname.startsWith('/editor/')) && !isEditor()) {
+        redirect('/')
+        return
+      }
+      if (pathname === '/remote' && !isBrowser()) {
+        redirect('/')
+        return
+      }
+      if (
+        pathname !== '/' &&
+        pathname !== '/pair' &&
+        pathname !== '/remote' &&
+        pathname !== '/editor' &&
+        !pathname.startsWith('/editor/')
+      ) {
+        redirect('/')
         return
       }
     }
@@ -371,7 +399,7 @@ export function startHttpServer(
       }
       // Client-side routes (/home, /screen, ...) all load the app shell.
       const index = path.join(root, 'index.html')
-      if (!path.extname(decoded) && fs.existsSync(index)) {
+      if (page && fs.existsSync(index)) {
         sendFile(res, index, headOnly)
         return
       }

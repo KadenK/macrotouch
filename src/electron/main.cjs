@@ -1,10 +1,11 @@
 'use strict'
 
-const { app, BrowserWindow, shell, ipcMain, screen, nativeImage, dialog, Tray, Menu } = require('electron')
+const { app, BrowserWindow, shell, ipcMain, screen, nativeImage, dialog, Tray, Menu, session } = require('electron')
 const { spawn } = require('child_process')
 const fs = require('fs')
 const http = require('http')
 const path = require('path')
+const WebSocket = require('ws')
 
 const appIconPath = path.join(__dirname, '..', 'assets', 'macrotouch-logo.png')
 const appIcon = nativeImage.createFromPath(appIconPath)
@@ -130,7 +131,7 @@ function isDevelopmentMode() {
 
 function isMasterRunning() {
   return new Promise((resolve) => {
-    const req = http.get({ host: MASTER.host, port: MASTER.httpPort, path: '/api/ip', timeout: 1000 }, (res) => {
+    const req = http.get({ host: MASTER.host, port: MASTER.httpPort, path: '/api/health', timeout: 1000 }, (res) => {
       res.resume()
       resolve(res.statusCode === 200)
     })
@@ -184,9 +185,14 @@ async function ensureMaster() {
 }
 
 /** Asks the master to shut down over the websocket; falls back to killing it. */
-function stopMaster() {
+async function stopMaster() {
   const child = masterProcess
-  if (!child) return Promise.resolve()
+  if (!child) return
+  const cookie = await deviceCookie().catch(() => undefined)
+  if (!cookie) {
+    try { child.kill('SIGTERM') } catch { /* Already gone. */ }
+    return
+  }
 
   return new Promise((resolve) => {
     const done = () => {
@@ -194,22 +200,24 @@ function stopMaster() {
       resolve()
     }
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // Already gone.
-      }
+      try { child.kill('SIGTERM') } catch { /* Already gone. */ }
       resolve()
     }, 2000)
 
     try {
-      const socket = new WebSocket(`ws://${MASTER.host}:${MASTER.wsPort}`)
-      socket.onopen = () => socket.send(JSON.stringify({ type: 'quit' }))
-      socket.onclose = done
-      socket.onerror = () => {}
+      const socket = new WebSocket(`ws://${MASTER.host}:${MASTER.wsPort}`, {
+        headers: { Cookie: `mt_device=${cookie}` },
+      })
+      socket.on('open', () => {
+        // Keep this version in sync with packages/shared/protocol/version.ts.
+        socket.send(JSON.stringify({ type: 'hello', protocolVersion: 3, role: 'editor' }))
+        socket.send(JSON.stringify({ type: 'quit' }))
+      })
+      socket.on('error', () => {})
       child.once('exit', done)
     } catch (err) {
       console.error('Failed to ask the master to quit:', err)
+      try { child.kill('SIGTERM') } catch { /* Already gone. */ }
       done()
     }
   })
@@ -218,6 +226,45 @@ function stopMaster() {
 function appUrl(route) {
   const base = isDevelopmentMode() ? process.env.NUXT_DEV_URL || 'http://127.0.0.1:4321' : MASTER_URL
   return `${base}${route}`
+}
+
+async function deviceCookie() {
+  const cookies = await session.defaultSession.cookies.get({ url: appUrl('/'), name: 'mt_device' })
+  return cookies[0]?.value
+}
+
+async function startRoute() {
+  try {
+    const cookie = await deviceCookie()
+    const state = await new Promise((resolve, reject) => {
+      const req = http.get(`${MASTER_URL}/api/session`, {
+        headers: cookie ? { Cookie: `mt_device=${cookie}` } : {},
+        timeout: 1000,
+      }, (res) => {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => (body += chunk))
+        res.on('end', () => {
+          try {
+            if (res.statusCode !== 200) throw new Error(`Session request returned ${res.statusCode}`)
+            resolve(JSON.parse(body))
+          } catch (err) { reject(err) }
+        })
+        res.on('error', reject)
+      })
+      req.on('timeout', () => req.destroy())
+      req.on('error', reject)
+    })
+    if (state.device) return '/editor'
+    if (state.claimOpen) {
+      const root = process.env.MACROTOUCH_DATA_DIR || process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.macroTouch')
+      const { setupCode } = JSON.parse(fs.readFileSync(path.join(root, 'bootstrap.json'), 'utf8'))
+      if (typeof setupCode === 'string' && setupCode) return `/#setup=${encodeURIComponent(setupCode)}`
+    }
+  } catch (err) {
+    console.error('Could not determine startup session:', err)
+  }
+  return '/'
 }
 
 /** Brings the window to the front on the given route, creating it if needed. */
@@ -274,7 +321,7 @@ function saveWindowState(win) {
   }
 }
 
-function createWindow(route = '/home', { show = true } = {}) {
+function createWindow(route = '/editor', { show = true } = {}) {
   const windowState = loadWindowState()
 
   mainWindow = new BrowserWindow({
@@ -329,21 +376,19 @@ function createWindow(route = '/home', { show = true } = {}) {
 }
 
 /**
- * The route the MacroPad window loads: the same `/screen` page a phone gets.
+ * The route the MacroPad window loads: the same `/remote` page a phone gets.
  *
  * `desktop=1` tells that page it is in a window of its own rather than on a
  * phone, so it leaves the display alone instead of going fullscreen.
  */
-const MACROPAD_ROUTE = '/screen?desktop=1'
+const MACROPAD_ROUTE = '/remote?desktop=1'
 
 /**
  * Opens the MacroPad — the touch view — in its own window, or focuses it.
  *
  * A second window rather than a route in the main one, so the macros stay
- * reachable while the editor is open beside them. It needs no pairing token:
- * the master trusts the loopback address it arrives on (master-server/pairing.ts),
- * and it carries no preload because the page only talks to the master over the
- * websocket.
+ * reachable while the editor is open beside them. It shares the editor session
+ * and carries no preload because the page talks to the master over the websocket.
  */
 function openMacroPad() {
   if (macroPadWindow && !macroPadWindow.isDestroyed()) {
@@ -391,13 +436,15 @@ function openMacroPad() {
 
 /** The disabled first line of the tray menu. */
 async function readMasterStatus() {
+  const cookie = await deviceCookie().catch(() => undefined)
+  if (!cookie) return (await isMasterRunning()) ? 'Running' : 'Server not running'
   return new Promise((resolve) => {
-    const req = http.get({ host: MASTER.host, port: MASTER.httpPort, path: '/api/ip', timeout: 1000 }, (res) => {
+    const req = http.get({ host: MASTER.host, port: MASTER.httpPort, path: '/api/ip', timeout: 1000, headers: { Cookie: `mt_device=${cookie}` } }, (res) => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', (chunk) => (body += chunk))
       res.on('end', () => {
-        if (res.statusCode !== 200) return resolve('Server not running')
+        if (res.statusCode !== 200) return resolve('Running')
         try {
           const [primary] = JSON.parse(body)
           resolve(primary ? `Running at ${primary.ip}:${MASTER.httpPort}` : 'Running (no network found)')
@@ -421,8 +468,8 @@ function setTrayMenu(status) {
     Menu.buildFromTemplate([
       { label: status, enabled: false },
       { type: 'separator' },
-      { label: 'Open Editor', click: () => showWindow('/home') },
-      { label: 'Connect a Device', click: () => showWindow('/connect') },
+      { label: 'Open Editor', click: () => showWindow('/editor') },
+      { label: 'Connect a Device', click: () => showWindow('/editor/devices?pair') },
       { type: 'separator' },
       { label: 'Quit MacroTouch', click: () => app.quit() },
     ]),
@@ -454,6 +501,13 @@ function destroyTray() {
 }
 
 app.whenReady().then(async () => {
+  // Chromium writes cookies to disk lazily, so a killed process (Ctrl+C under
+  // `pnpm dev:electron`, a crash, a shutdown) would lose the device cookie and
+  // this computer would have to pair again. Write it out as soon as it changes.
+  session.defaultSession.cookies.on('changed', (_event, cookie) => {
+    if (cookie.name === 'mt_device') session.defaultSession.cookies.flushStore().catch(() => {})
+  })
+
   if (process.platform === 'win32') {
     app.setAppUserModelId('com.macrotouch.app')
   }
@@ -475,7 +529,7 @@ app.whenReady().then(async () => {
   readMasterStatus().then(setTrayMenu)
 
   // Started by the OS at login: stay in the tray (only if there is one to reach us by).
-  createWindow('/home', { show: !(startedAtLogin() && desktopSettings.trayEnabled) })
+  createWindow(await startRoute(), { show: !(startedAtLogin() && desktopSettings.trayEnabled) })
 
   // IPC handlers. Everything else goes to the master over the websocket.
   ipcMain.handle('settings:getDesktop', () => desktopSettings)

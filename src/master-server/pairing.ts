@@ -1,104 +1,214 @@
-import crypto from 'crypto'
-import fs from 'fs'
-import path from 'path'
-import { resolveDataRoot } from './state-file'
+import { EventEmitter } from 'node:events'
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import type { PairableRole } from '../../packages/shared/types/device'
+import type { PairOutcome } from '../../packages/shared/protocol'
+import { DeviceStore } from './devices'
 
-/**
- * Reads, writes, and checks the pairing token.
- *
- * Kept beside the state file rather than inside it: the token is a credential,
- * not user data, and `state.json` is handed to every client in full on every
- * snapshot. Mixing the two would publish it to the devices it is meant to keep
- * out.
- */
-
-/**
- * Connections from this computer. These may stop the master, register as a
- * node, reach the editor pages, and skip the pairing token.
- *
- * Read from the real socket address, never from a header: `x-forwarded-for` is
- * client-supplied and spoofable, which is why the old `ipRedirect` check it
- * came from was not a security boundary.
- */
-export const isLoopback = (address: string | undefined) =>
-  address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
-
-/** 128 bits. Ample for a LAN secret, and short enough to keep the QR sparse. */
-const TOKEN_BYTES = 16
-
-const newToken = () => crypto.randomBytes(TOKEN_BYTES).toString('base64url')
-
-export class PairingToken {
-  readonly filePath: string
-  private token: string
-
-  constructor(dataRoot = resolveDataRoot()) {
-    this.filePath = path.join(dataRoot, 'pairing.json')
-    try {
-      fs.mkdirSync(dataRoot, { recursive: true })
-    } catch (err) {
-      console.error('[Pairing] cannot create data directory', dataRoot, err)
+const REQUEST_TTL = Number(process.env.MACROTOUCH_PAIR_REQUEST_TTL_MS ?? 60000)
+const HEARTBEAT_TTL = Number(process.env.MACROTOUCH_PAIRING_HEARTBEAT_TTL_MS ?? 20000)
+const CAP = Number(process.env.MACROTOUCH_PAIRING_CAP_MS ?? 600000)
+const TICKET_TTL = Number(process.env.MACROTOUCH_TICKET_TTL_MS ?? 60000)
+const ENROLL_TTL = Number(process.env.MACROTOUCH_ENROLL_TTL_MS ?? 900000)
+const token = (bytes = 24) => randomBytes(bytes).toString('base64url')
+type Socket = object
+type Pending = {
+  requestId: string
+  role: PairableRole
+  label: string
+  ip: string
+  userAgent: string
+  socket: Socket
+  expiresAt: number
+  timer: NodeJS.Timeout
+  answer?: number
+}
+export class PairingService extends EventEmitter {
+  private code?: string
+  private attempts = 0
+  private bootstrap: string
+  private tickets = new Map<string, { role: PairableRole; name: string; expiresAt: number; claim?: string }>()
+  private enrollments = new Map<string, { label?: string; expiresAt: number }>()
+  private heartbeats = new Map<Socket, number>()
+  private windowEnd?: number
+  private capped = false
+  private timer?: NodeJS.Timeout
+  private pending?: Pending
+  constructor(
+    private devices: DeviceStore,
+    dataRoot: string,
+  ) {
+    super()
+    fs.mkdirSync(dataRoot, { recursive: true })
+    this.bootstrap = path.join(dataRoot, 'bootstrap.json')
+    if (!devices.hasEditor()) this.reopenClaim()
+    else fs.rmSync(this.bootstrap, { force: true })
+    devices.on('revoked', () => {
+      if (!devices.hasEditor() && !this.claimOpen) this.reopenClaim()
+    })
+  }
+  get claimOpen() {
+    return this.code !== undefined
+  }
+  reopenClaim() {
+    const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+    const raw = Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join('')
+    this.code = `${raw.slice(0, 4)}-${raw.slice(4)}`
+    this.attempts = 0
+    fs.writeFileSync(this.bootstrap, JSON.stringify({ setupCode: this.code, createdAt: new Date().toISOString() }), {
+      mode: 0o600,
+    })
+    fs.chmodSync(this.bootstrap, 0o600)
+    console.log(`\n=== MacroTouch setup code: ${this.code} ===\n`)
+    return this.code
+  }
+  claim(code: string) {
+    if (!this.code) return undefined
+    const digest = (value: string) => createHash('sha256').update(value.replaceAll('-', '').toUpperCase()).digest()
+    if (!timingSafeEqual(digest(code), digest(this.code))) {
+      if (++this.attempts >= 5) this.reopenClaim()
+      return undefined
     }
-    this.token = this.load()
+    // The code is burned only when its ticket is completed: if the cookie never
+    // lands (a failed or abandoned POST), the same code still works.
+    this.attempts = 0
+    return this.ticket('editor', 'Editor', this.code)
   }
-
-  /** The token to advertise. Only ever sent to a client that is already trusted. */
-  get value(): string {
-    return this.token
+  /** Unused tickets and tokens would otherwise pile up until restart. */
+  private prune() {
+    const now = Date.now()
+    for (const map of [this.tickets, this.enrollments])
+      for (const [key, entry] of map) if (entry.expiresAt <= now) map.delete(key)
   }
-
-  /**
-   * A missing or unreadable file means first run: mint one and save it.
-   *
-   * A corrupt file is replaced rather than repaired. The cost is that every
-   * paired phone has to be re-paired, which is the same cost as a regeneration
-   * and is better than refusing to start.
-   */
-  private load(): string {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as { token?: unknown }
-      if (typeof parsed.token === 'string' && parsed.token.length > 0) return parsed.token
-      console.warn('[Pairing] token file has no usable token, generating a new one')
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        console.error('[Pairing] cannot read token file, generating a new one:', err)
-      }
+  private ticket(role: PairableRole, name: string, claim?: string) {
+    this.prune()
+    const value = token()
+    this.tickets.set(value, { role, name, expiresAt: Date.now() + TICKET_TTL, claim })
+    return value
+  }
+  completeTicket(value: string) {
+    const entry = this.tickets.get(value)
+    this.tickets.delete(value)
+    if (!entry || entry.expiresAt <= Date.now()) return undefined
+    if (entry.claim !== undefined) {
+      // The first claim ticket completed burns the code, which makes any other
+      // ticket for it stale; so does a CLI reset to a new code.
+      if (entry.claim !== this.code) return undefined
+      this.code = undefined
+      fs.rmSync(this.bootstrap, { force: true })
     }
-
-    const token = newToken()
-    this.save(token)
-    return token
+    return this.devices.create(entry.role, entry.name)
   }
-
-  /**
-   * Written synchronously, unlike the state file: nothing may observe a token
-   * the next start would not recognise, and a client could be refused on a
-   * token that was never persisted.
-   */
-  private save(token: string): void {
-    try {
-      fs.writeFileSync(this.filePath, JSON.stringify({ token }, null, 2), { encoding: 'utf-8', mode: 0o600 })
-    } catch (err) {
-      console.error('[Pairing] failed to save token:', err)
+  mintEnrollmentToken(label?: string) {
+    this.prune()
+    const value = token()
+    const expiresAt = Date.now() + ENROLL_TTL
+    this.enrollments.set(value, { label, expiresAt })
+    return { token: value, expiresAt }
+  }
+  enroll(value: string, nodeId: string, label: string) {
+    const entry = this.enrollments.get(value)
+    this.enrollments.delete(value)
+    return entry && entry.expiresAt > Date.now()
+      ? this.devices.create('action-server', entry.label || label, { nodeId })
+      : undefined
+  }
+  get mode() {
+    this.refresh()
+    return {
+      type: 'pairing-mode' as const,
+      on: !!this.windowEnd,
+      ...(this.windowEnd ? { expiresAt: this.windowEnd } : {}),
+      capped: this.capped,
     }
   }
-
-  /** Constant-time, so a wrong token cannot be narrowed down one character at a time. */
-  verify(candidate: string | undefined | null): boolean {
-    if (typeof candidate !== 'string' || candidate.length === 0) return false
-    const a = Buffer.from(candidate)
-    const b = Buffer.from(this.token)
-    // Unequal lengths cannot be compared in constant time, and a length is not
-    // the secret — the bytes are.
-    if (a.length !== b.length) return false
-    return crypto.timingSafeEqual(a, b)
+  private refresh() {
+    const now = Date.now(),
+      before = !!this.windowEnd
+    if (this.windowEnd && now >= this.windowEnd) {
+      this.windowEnd = undefined
+      this.capped = true
+    } else if (this.windowEnd && ![...this.heartbeats.values()].some((t) => now - t < HEARTBEAT_TTL))
+      this.windowEnd = undefined
+    if (!this.windowEnd && !this.capped && [...this.heartbeats.values()].some((t) => now - t < HEARTBEAT_TTL))
+      this.windowEnd = now + CAP
+    clearTimeout(this.timer)
+    if (this.windowEnd) {
+      const next = Math.min(this.windowEnd, Math.max(...this.heartbeats.values()) + HEARTBEAT_TTL)
+      this.timer = setTimeout(() => this.refresh(), Math.max(1, next - now))
+      this.timer.unref()
+    }
+    if (before !== !!this.windowEnd || (before && this.capped)) this.emit('mode', this.mode)
   }
-
-  /** Mint and persist a new token. Every device paired on the old one is now stale. */
-  regenerate(): string {
-    this.token = newToken()
-    this.save(this.token)
-    console.log('[Pairing] token regenerated')
-    return this.token
+  heartbeat(socket: Socket) {
+    this.heartbeats.set(socket, Date.now())
+    this.refresh()
+  }
+  dropHeartbeat(socket: Socket) {
+    this.heartbeats.delete(socket)
+    this.refresh()
+  }
+  isFresh(socket: Socket) {
+    return Date.now() - (this.heartbeats.get(socket) ?? 0) < HEARTBEAT_TTL
+  }
+  resume() {
+    const wasCapped = this.capped
+    this.capped = false
+    this.refresh()
+    if (wasCapped && !this.windowEnd) this.emit('mode', this.mode)
+  }
+  request(socket: Socket, role: PairableRole, label: string, ip: string, userAgent: string) {
+    if (!this.mode.on) return 'pairing-closed' as const
+    if (this.pending) return 'pairing-busy' as const
+    const requestId = token(12),
+      expiresAt = Date.now() + REQUEST_TTL
+    const timer = setTimeout(() => this.end('expired'), REQUEST_TTL)
+    timer.unref()
+    this.pending = { socket, role, label, ip, userAgent, requestId, expiresAt, timer }
+    this.emit('prompt', this.pending)
+    return this.pending
+  }
+  decide(requestId: string, accept: boolean) {
+    const p = this.pending
+    if (!p || p.requestId !== requestId || p.answer !== undefined) return
+    if (p.expiresAt <= Date.now()) {
+      this.end('expired')
+      return
+    }
+    if (!accept) {
+      this.end('rejected')
+      return
+    }
+    const choices = new Set<number>()
+    while (choices.size < 5) choices.add(randomInt(10, 100))
+    const values = [...choices]
+    p.answer = values[0]!
+    for (let i = values.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1)
+      ;[values[i], values[j]] = [values[j]!, values[i]!]
+    }
+    this.emit('challenge', p, values)
+  }
+  answer(socket: Socket, requestId: string, choice: number) {
+    const p = this.pending
+    if (!p || p.socket !== socket || p.requestId !== requestId || p.answer === undefined) return false
+    if (p.expiresAt <= Date.now()) {
+      this.end('expired')
+      return true
+    }
+    if (choice === p.answer) this.end('paired', this.ticket(p.role, p.label))
+    else this.end('failed')
+    return true
+  }
+  cancel(socket: Socket) {
+    if (this.pending?.socket === socket) this.end('cancelled')
+  }
+  private end(outcome: PairOutcome, ticket?: string) {
+    const p = this.pending
+    if (!p) return
+    clearTimeout(p.timer)
+    this.pending = undefined
+    this.emit('closed', p, outcome, ticket)
   }
 }

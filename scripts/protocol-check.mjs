@@ -1,22 +1,44 @@
 #!/usr/bin/env node
 /**
- * Protocol harness for the MAC-40 wire format (hello/snapshot, command/state-patch).
+ * Protocol harness for the MacroTouch wire format and its per-device auth.
  *
  * Covers the behavior that no browser can reach: handshake ordering, version
  * mismatch, error replies, patch deltas, tombstones, the SY-06 concurrent
- * edit that is the point of the ticket, and the MAC-31 pairing gate. Speaks the
- * protocol directly over `ws`, which the app already depends on, so there is
- * nothing extra to install.
+ * edit, and everything about who may connect and what they may do: claiming
+ * the install, pairing, enrollment, revocation, remote limits and the HTTP
+ * gates. Speaks the protocol directly over `ws`, which the app already
+ * depends on, so there is nothing extra to install.
  *
- * The pairing checks need two things the harness cannot invent: `HTTP_URL` (to
- * find a non-loopback address of the master, since a loopback client is exempt
- * from the gate by design) and `MACROTOUCH_DATA_DIR` (to read the token being
- * enforced). Without them those checks skip rather than pass.
+ * Nothing here is trusted because of its address. The harness claims the
+ * install with the setup code in `<MACROTOUCH_DATA_DIR>/bootstrap.json`, then
+ * pairs a remote and enrolls action servers the same way a real client does.
+ * So the data directory must be a fresh one that no editor has claimed yet,
+ * and it must be the one the master under test is using.
  *
- * Run against a server started with an isolated data directory:
+ * Run it in one step. This builds nothing: it starts `.out/master/index.mjs`
+ * itself on ports 14321/14322 with a fresh temp data directory and short
+ * timings, runs the suite, then stops it:
  *
- *   MACROTOUCH_DATA_DIR=/tmp/mt-test pnpm build:master && pnpm start:master
- *   MACROTOUCH_DATA_DIR=/tmp/mt-test node scripts/protocol-check.mjs
+ *   pnpm build:master && pnpm build:action
+ *   node scripts/protocol-check.mjs --spawn
+ *
+ * Or start a master by hand and point the harness at it. Give both the same
+ * data directory, and the same timing variables (see `pairing.ts`) so the
+ * expiry checks know how long to wait; without short timings they skip:
+ *
+ *   export MACROTOUCH_DATA_DIR=$(mktemp -d)
+ *   export MACROTOUCH_PAIR_REQUEST_TTL_MS=2000 MACROTOUCH_PAIRING_HEARTBEAT_TTL_MS=1500
+ *   export MACROTOUCH_PAIRING_CAP_MS=5000 MACROTOUCH_TICKET_TTL_MS=3000 MACROTOUCH_ENROLL_TTL_MS=8000
+ *   pnpm build:master && pnpm build:action
+ *   WS_PORT=14322 MACROTOUCH_HTTP_PORT=14321 node .out/master/index.mjs &
+ *   node scripts/protocol-check.mjs
+ *
+ * The page checks need something to serve. Point `MACROTOUCH_STATIC_DIR` (on
+ * both) at a directory with an `index.html` and a `_nuxt/*.js`, or they skip.
+ * `--spawn` makes one itself.
+ *
+ * Never point this at your own data directory: it claims the install, pairs
+ * and revokes devices, and resets the setup code.
  *
  * Exits non-zero if any check fails.
  */
@@ -26,56 +48,147 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import net from 'node:net'
-import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { spawn, execFile } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import http from 'node:http'
 import sharp from 'sharp'
 
-const WS_URL = process.env.WS_URL ?? 'ws://127.0.0.1:4322'
-const HTTP_URL = process.env.HTTP_URL ?? 'http://127.0.0.1:4321'
-const PROTOCOL_VERSION = 2
+const SPAWN = process.argv.includes('--spawn')
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const MASTER_BUNDLE = path.join(REPO, '.out', 'master', 'index.mjs')
+
+const WS_URL = process.env.WS_URL ?? 'ws://127.0.0.1:14322'
+const HTTP_URL = process.env.HTTP_URL ?? 'http://127.0.0.1:14321'
+const PROTOCOL_VERSION = 3
 const TIMEOUT = 2000
+
+/** Short timings for `--spawn`, and what the harness assumes the master under test uses. */
+const SPAWN_TIMINGS = {
+  MACROTOUCH_PAIR_REQUEST_TTL_MS: '2000',
+  MACROTOUCH_PAIRING_HEARTBEAT_TTL_MS: '1500',
+  MACROTOUCH_PAIRING_CAP_MS: '5000',
+  MACROTOUCH_TICKET_TTL_MS: '3000',
+  MACROTOUCH_ENROLL_TTL_MS: '8000',
+}
+if (SPAWN) Object.assign(process.env, SPAWN_TIMINGS)
+/** Same names and defaults as `pairing.ts`. The expiry checks wait this long, so long ones skip. */
+const timing = (name, fallback) => Number(process.env[name] ?? fallback)
+const REQUEST_TTL = timing('MACROTOUCH_PAIR_REQUEST_TTL_MS', 60000)
+const HEARTBEAT_TTL = timing('MACROTOUCH_PAIRING_HEARTBEAT_TTL_MS', 20000)
+const CAP = timing('MACROTOUCH_PAIRING_CAP_MS', 600000)
+const TICKET_TTL = timing('MACROTOUCH_TICKET_TTL_MS', 60000)
+const ENROLL_TTL = timing('MACROTOUCH_ENROLL_TTL_MS', 900000)
+const SHORT = 10000
+
+/** The master `--spawn` started, and the temp directory holding its data and static files. */
+let master = null
+let spawnRoot = null
+
+if (SPAWN) {
+  spawnRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-protocol-'))
+  const staticDir = path.join(spawnRoot, 'static')
+  fs.mkdirSync(path.join(staticDir, '_nuxt'), { recursive: true })
+  fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><title>MacroTouch</title>')
+  fs.writeFileSync(path.join(staticDir, '_nuxt', 'probe.js'), 'export default 1')
+  process.env.MACROTOUCH_DATA_DIR = path.join(spawnRoot, 'd')
+  process.env.MACROTOUCH_STATIC_DIR = staticDir
+}
 
 /**
  * The harness cannot ask the server where it writes, so it will not guess.
- * Without an explicit MACROTOUCH_DATA_DIR the file-level checks would read
- * whatever happens to sit in ~/.macroTouch — a different file than the server
- * under test is writing, which can pass for the wrong reason.
+ * It reads the setup code and the state file from here, so it has to be the
+ * directory the server under test is using.
  */
 const DATA_DIR = process.env.MACROTOUCH_DATA_DIR ?? null
-const STATE_FILE = DATA_DIR ? path.join(DATA_DIR, 'state.json') : null
-const TOKEN_FILE = DATA_DIR ? path.join(DATA_DIR, 'pairing.json') : null
+if (!DATA_DIR) {
+  console.error('MACROTOUCH_DATA_DIR is not set.')
+  console.error('Set it to the fresh data directory the master under test is using (it holds bootstrap.json),')
+  console.error('or run with --spawn to let the harness start a master of its own.')
+  process.exit(2)
+}
+const STATE_FILE = path.join(DATA_DIR, 'state.json')
+const BOOTSTRAP_FILE = path.join(DATA_DIR, 'bootstrap.json')
+const DEVICES_FILE = path.join(DATA_DIR, 'devices.json')
+const STATIC_DIR = process.env.MACROTOUCH_STATIC_DIR ?? null
 
-/**
- * The pairing token the server under test is enforcing (MAC-31).
- *
- * Read from disk rather than from a snapshot: a snapshot only carries it for a
- * local editor, and the checks below need it before they have one.
- */
-function readToken() {
-  if (!TOKEN_FILE) return null
-  try {
-    const token = JSON.parse(fs.readFileSync(TOKEN_FILE, 'utf-8')).token
-    return typeof token === 'string' && token ? token : null
-  } catch {
-    return null
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const portFree = (port) =>
+  new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port }, () => {
+      socket.destroy()
+      resolve(false)
+    })
+    socket.on('error', () => resolve(true))
+  })
+
+/** Starts the built master on the harness's ports and waits until both servers are listening. */
+async function spawnMaster() {
+  if (!fs.existsSync(MASTER_BUNDLE)) {
+    console.error(`${MASTER_BUNDLE} is missing. Run \`pnpm build:master && pnpm build:action\` first.`)
+    process.exit(2)
   }
+  const wsPort = new URL(WS_URL).port
+  const httpPort = new URL(HTTP_URL).port
+  for (const port of [wsPort, httpPort]) {
+    // The gateway only warns when its port is taken, so a stray server would be tested by mistake.
+    if (!(await portFree(Number(port)))) {
+      console.error(`Something is already listening on ${port}. Stop it first; --spawn needs the port to itself.`)
+      process.exit(2)
+    }
+  }
+  let log = ''
+  master = spawn(process.execPath, [MASTER_BUNDLE], {
+    cwd: REPO,
+    env: { ...process.env, WS_PORT: wsPort, MACROTOUCH_HTTP_PORT: httpPort },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const note = (chunk) => {
+    log = (log + chunk).slice(-4000)
+  }
+  master.stdout.on('data', note)
+  master.stderr.on('data', note)
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`master did not start:\n${log}`)), 15000)
+    const poll = setInterval(() => {
+      if (log.includes('WebSocket server started') && log.includes('HTTP server started')) {
+        clearTimeout(timer)
+        clearInterval(poll)
+        resolve()
+      }
+    }, 50)
+    master.once('exit', (code) => {
+      clearTimeout(timer)
+      clearInterval(poll)
+      reject(new Error(`master exited with ${code}:\n${log}`))
+    })
+  })
 }
 
-/**
- * A websocket URL for this master that is *not* loopback, so the pairing gate
- * applies. The master's own `/api/ip` is the authority on what those are.
- */
-async function remoteWsUrl() {
-  try {
-    const res = await fetch(`${HTTP_URL}/api/ip`)
-    const [first] = await res.json()
-    if (!first?.ip) return null
-    return WS_URL.replace(/\/\/[^:/]+/, `//${first.ip}`)
-  } catch {
-    return null
+/** Stops the master `--spawn` started, and its temp directory. Safe to call twice. */
+async function stopMaster() {
+  const child = master
+  master = null
+  if (child && child.exitCode === null) {
+    const exited = new Promise((resolve) => child.once('exit', resolve))
+    child.kill('SIGTERM')
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+    await exited
+    clearTimeout(timer)
   }
+  if (spawnRoot) fs.rmSync(spawnRoot, { recursive: true, force: true })
+  spawnRoot = null
 }
+
+// A master left running would hold the ports for the next run.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    master?.kill('SIGTERM')
+    process.exit(130)
+  })
+}
+process.on('exit', () => master?.kill('SIGTERM'))
 
 /* ------------------------------------------------------------------ client */
 
@@ -84,9 +197,9 @@ async function remoteWsUrl() {
  * the message already arrived, otherwise waits for it — so a check never races
  * the server.
  */
-function open(url = WS_URL) {
+function open(url = WS_URL, options = {}) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url)
+    const ws = new WebSocket(url, options)
     const buffered = []
     const waiters = []
     let closed = false
@@ -163,18 +276,31 @@ function open(url = WS_URL) {
 }
 
 const sockets = []
-async function connect(url = WS_URL) {
-  const c = await open(url)
+async function connect(url = WS_URL, options = {}) {
+  const c = await open(url, options)
   sockets.push(c)
   return c
 }
 
+/**
+ * The `Cookie` header value for each browser credential the suite holds.
+ * `editor` is the claimed install's first editor, `remote` a paired remote.
+ */
+const cookies = { editor: null, remote: null }
+
+/** A connection with `cookie` on its upgrade, and the first answer to its hello: a snapshot or an error. */
+async function tryHello(cookie, role, { headers = {}, ...hello } = {}) {
+  const c = await connect(WS_URL, { headers: { ...(cookie ? { Cookie: cookie } : {}), ...headers } })
+  c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role, ...hello })
+  const first = await c.next((m) => m.type === 'snapshot' || m.type === 'error')
+  return { c, first }
+}
+
 /** A connection that has completed the handshake, plus the snapshot it got. */
-async function connected(role = 'editor') {
-  const c = await connect()
-  c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role })
-  const snapshot = await c.next((m) => m.type === 'snapshot')
-  return { c, snapshot }
+async function connected(role = 'editor', cookie = cookies[role]) {
+  const { c, first } = await tryHello(cookie, role)
+  if (first.type !== 'snapshot') throw new Error(`hello as ${role} was refused: ${first.error.code}`)
+  return { c, snapshot: first }
 }
 
 /* ----------------------------------------------------------------- harness */
@@ -232,29 +358,288 @@ const makeScreen = (rows = 2, columns = 3, id = uid('screen')) => ({
 const isPatch = (m) => m.type === 'state-patch'
 const isError = (m) => m.type === 'error'
 
+/* ------------------------------------------------------------- auth helpers */
+
+const sha256 = (value) => createHash('sha256').update(value).digest('hex')
+const errorCode = (m) => (m.type === 'error' ? m.error.code : m.type)
+
+/**
+ * Writes a `devices.json` an isolated fixture can load. Those fixtures run one
+ * half of the master with no HTTP server to pair through, so their credentials
+ * are put on disk instead. The master stores only the hash, as it does for a
+ * real pairing.
+ */
+function seedDevices(dir, wanted) {
+  const made = {}
+  const records = Object.entries(wanted).map(([key, { role, nodeId }]) => {
+    const secret = randomBytes(24).toString('base64url')
+    made[key] = { secret, cookie: `mt_device=${secret}`, nodeId }
+    return {
+      id: `seed-${key}`,
+      role,
+      name: key,
+      secretHash: sha256(secret),
+      createdAt: new Date().toISOString(),
+      ...(nodeId ? { nodeId } : {}),
+      settings: {},
+    }
+  })
+  fs.writeFileSync(path.join(dir, 'devices.json'), JSON.stringify(records), { mode: 0o600 })
+  return made
+}
+
+/** One plain HTTP request that follows no redirects, so a 302 can be read. */
+const get = (p, { cookie, headers = {}, method = 'GET', body, base = HTTP_URL } = {}) =>
+  fetch(`${base}${p}`, { method, body, redirect: 'manual', headers: { ...(cookie ? { cookie } : {}), ...headers } })
+
+const session = async (cookie) => (await get('/api/session', { cookie })).json()
+
+/** Polls until `fn` is truthy. Used where another socket's effect has to land before the next step. */
+async function waitFor(fn, message, ms = 3000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await fn()) return
+    await sleep(40)
+  }
+  throw new Error(message)
+}
+
+/** Posts a ticket to `/api/pair/complete`. `cookie` is the `Cookie` header value it sets, if any. */
+async function completeTicket(ticket, { headers = {} } = {}) {
+  const res = await fetch(`${HTTP_URL}/api/pair/complete`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ ticket }),
+  })
+  const setCookie = res.headers.getSetCookie()[0] ?? null
+  const body = await res.json().catch(() => null)
+  return { status: res.status, setCookie, cookie: setCookie?.split(';')[0] ?? null, device: body?.device, body }
+}
+
+/**
+ * Turns pairing mode on from `editor`. `pairing-mode` is only announced when
+ * the mode changes, so the session endpoint is the way to know it is on for
+ * every socket, not just this one.
+ */
+async function openPairing(editor) {
+  editor.send({ type: 'resume-pairing' })
+  editor.send({ type: 'pair-heartbeat' })
+  await waitFor(async () => (await session()).pairingMode, 'pairing mode did not turn on')
+}
+
+/** Closes the sockets and waits for pairing mode to lapse, so the next check starts with a fresh window. */
+async function closePairing(...closing) {
+  for (const c of closing) {
+    c.close()
+    await c.waitClose().catch(() => {})
+  }
+  await waitFor(async () => !(await session()).pairingMode, 'pairing mode stayed on after the editor left')
+}
+
+/** An editor with pairing mode on, and a requester with no credential that has asked to pair. */
+async function requestPairing(role, label, editorCookie = cookies.editor) {
+  const { c: editor } = await connected('editor', editorCookie)
+  const requester = await connect()
+  try {
+    await openPairing(editor)
+    requester.send({ type: 'pair-request', role, label })
+    const pending = await requester.next((m) => m.type === 'pair-pending' || isError(m))
+    assert(pending.type === 'pair-pending', `pair-request was refused with ${errorCode(pending)}`)
+    const prompt = await editor.next((m) => m.type === 'pair-prompt' && m.requestId === pending.requestId)
+    return { editor, requester, pending, prompt }
+  } catch (err) {
+    // A failed setup must not leave a heartbeat or a pending request behind for the next check.
+    await closePairing(editor, requester).catch(() => {})
+    throw err
+  }
+}
+
+/** The editor confirms, so the requester has its five numbers and the editor the right one. */
+async function confirmPairing({ editor, requester, prompt }) {
+  editor.send({ type: 'pair-decision', requestId: prompt.requestId, accept: true })
+  const challenge = await editor.next((m) => m.type === 'pair-challenge' && m.requestId === prompt.requestId)
+  const choices = await requester.next((m) => m.type === 'pair-choices' && m.requestId === prompt.requestId)
+  return { answer: challenge.answer, choices: choices.choices }
+}
+
+/** The real pairing flow end to end, through to a cookie that works. */
+async function pairDevice(role, label = `Harness ${role}`) {
+  const flow = await requestPairing(role, label)
+  try {
+    const { answer, choices } = await confirmPairing(flow)
+    assert(choices.length === 5 && choices.includes(answer), 'the answer is not among the five choices')
+    flow.requester.send({ type: 'pair-answer', requestId: flow.prompt.requestId, choice: answer })
+    const result = await flow.requester.next((m) => m.type === 'pair-result')
+    assert(result.ok && result.ticket, 'the right number did not produce a ticket')
+    const done = await completeTicket(result.ticket)
+    assert(done.status === 200 && done.cookie, `completing the ticket returned ${done.status}`)
+    return { cookie: done.cookie, device: done.device, setCookie: done.setCookie }
+  } finally {
+    await closePairing(flow.editor, flow.requester)
+  }
+}
+
+/** An editor mints a one-time enrollment token. */
+async function mintToken(label, editorCookie = cookies.editor) {
+  const { c: editor } = await connected('editor', editorCookie)
+  editor.send({ type: 'create-enrollment-token', ...(label ? { label } : {}) })
+  const token = await editor.next((m) => m.type === 'enrollment-token')
+  editor.close()
+  return token
+}
+
+/** Trades a token for a secret on a socket with no credential. Answers `enrolled` or an error. */
+async function enroll(token, nodeId, label = 'Harness action server') {
+  const c = await connect()
+  c.send({ type: 'enroll', token, nodeId, label })
+  const answer = await c.next((m) => m.type === 'enrolled' || isError(m))
+  c.close()
+  return answer
+}
+
+/** A fresh action-server credential, bound to `nodeId`. */
+async function enrollNode(nodeId = uid('node'), label = 'Harness action server') {
+  const token = await mintToken(label)
+  const answer = await enroll(token.token, nodeId, label)
+  assert(answer.type === 'enrolled', `enrolling failed with ${errorCode(answer)}`)
+  return { nodeId, label, secret: answer.secret, deviceId: answer.deviceId }
+}
+
+const nodeHello = (cred, extra = {}) => ({
+  type: 'hello',
+  protocolVersion: PROTOCOL_VERSION,
+  role: 'action-server',
+  secret: cred.secret,
+  nodeId: cred.nodeId,
+  label: cred.label,
+  platform: 'linux',
+  catalog: { groups: [] },
+  ...extra,
+})
+
+/** An enrolled action server that has said hello. `hello` is kept so a check can send it again. */
+async function startNode(extra = {}) {
+  const cred = await enrollNode(extra.nodeId, extra.label)
+  const c = await connect()
+  const hello = nodeHello(cred, extra)
+  c.send(hello)
+  return { c, cred, hello }
+}
+
+/** Puts `macro` on a screen of its own. A remote reaches only macros that sit on a screen it may see. */
+async function placeMacro(editor, macro) {
+  const screen = makeScreen(1, 1)
+  editor.send({ type: 'upsert-screen', screen })
+  await editor.next((m) => isPatch(m) && m.screens?.[screen.id])
+  editor.send({ type: 'upsert-macro', macro, placement: { screenId: screen.id, position: { row: 0, column: 0 } } })
+  await editor.next((m) => isPatch(m) && m.macros?.[macro.id])
+  return screen
+}
+
+/** Runs the master's CLI against `dir`, never against whatever data directory the shell defaults to. */
+function cli(args, dir = DATA_DIR) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [MASTER_BUNDLE, 'cli', ...args],
+      { env: { ...process.env, MACROTOUCH_DATA_DIR: dir }, timeout: 15000 },
+      (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout, stderr }),
+    )
+  })
+}
+
+/** The raw `devices.json` text, which must never hold a secret. */
+const readDevicesFile = () => (fs.existsSync(DEVICES_FILE) ? fs.readFileSync(DEVICES_FILE, 'utf-8') : '')
+const secretOf = (cookie) => cookie.slice('mt_device='.length)
+
 /* ------------------------------------------------------------------- suite */
 
 async function main() {
-  console.log(`protocol-check → ${WS_URL}`)
+  console.log(`protocol-check → ${WS_URL}${SPAWN ? ' (spawned)' : ''}`)
+  console.log(`data dir       → ${DATA_DIR}`)
 
-  // Taken before this run sends a single command, so the ST-02 check below
-  // sees the master's own defaults rather than anything a command wrote.
-  // Only meaningful against a data directory with no state.json yet.
-  const startedFresh = !!STATE_FILE && !fs.existsSync(STATE_FILE)
-  const { snapshot: firstSnapshot } = await connected()
+  if (SPAWN) await spawnMaster()
 
-  if (!DATA_DIR) {
-    console.log('data dir       → not set, persistence checks will be skipped')
-  } else {
-    console.log(`data dir       → ${DATA_DIR}`)
-    console.log(`fresh data dir → ${startedFresh ? 'yes' : 'no, ST-02 will be skipped'}`)
+  // Taken before anything is claimed or sent, so the ST-02 check below sees the
+  // master's own defaults rather than anything a command wrote.
+  const startedFresh = !fs.existsSync(STATE_FILE)
+  console.log(`fresh data dir → ${startedFresh ? 'yes' : 'no, ST-02 will be skipped'}`)
+  if (!fs.existsSync(BOOTSTRAP_FILE)) {
+    throw new Error(
+      `${BOOTSTRAP_FILE} does not exist. The install there is already claimed, or this is not the data directory ` +
+        'the master is using. Use a fresh one.',
+    )
   }
+
+  /** What the claim and the first pairing produce, for the checks that follow. */
+  const ctx = {}
+
+  /* -- claiming the install ----------------------------------------------- */
+  section('Claiming the install')
+
+  const readSetupCode = () => JSON.parse(fs.readFileSync(BOOTSTRAP_FILE, 'utf-8')).setupCode
+  let setupCode = readSetupCode()
+
+  await check('before the claim the session is open, and bootstrap.json holds a private setup code', async () => {
+    const s = await session()
+    assert(s.claimed === false && s.claimOpen === true && s.device === null, `unexpected session ${JSON.stringify(s)}`)
+    assert(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/.test(setupCode), `setup code "${setupCode}" has the wrong shape`)
+    if (process.platform !== 'win32') {
+      assert((fs.statSync(BOOTSTRAP_FILE).mode & 0o777) === 0o600, 'bootstrap.json is not mode 0600')
+    }
+  })
+
+  await check('a wrong setup code is refused with bad-code', async () => {
+    const c = await connect()
+    c.send({ type: 'claim', code: 'AAAA-AAAA' })
+    const msg = await c.next(isError)
+    assert(msg.error.code === 'bad-code', `expected bad-code, got ${msg.error.code}`)
+    assert((await session()).claimed === false, 'a wrong code claimed the install')
+  })
+
+  await check('five wrong codes mint a new one, and the old one stops working', async () => {
+    const before = readSetupCode()
+    const c = await connect()
+    for (let i = 0; i < 5; i++) {
+      c.send({ type: 'claim', code: 'ZZZZ-ZZZZ' })
+      assert((await c.next(isError)).error.code === 'bad-code', 'a wrong code was not refused')
+    }
+    setupCode = readSetupCode()
+    assert(setupCode !== before, 'the setup code did not change after five wrong tries')
+    c.send({ type: 'claim', code: before })
+    assert((await c.next(isError)).error.code === 'bad-code', 'the retired code still works')
+  })
+
+  await check('the right code, lower case and without its dash, claims the install', async () => {
+    const c = await connect()
+    c.send({ type: 'claim', code: setupCode.replace('-', '').toLowerCase() })
+    const claimed = await c.next((m) => m.type === 'claimed' || isError(m))
+    assert(claimed.type === 'claimed' && claimed.ticket, `claim answered with ${errorCode(claimed)}`)
+    const done = await completeTicket(claimed.ticket)
+    assert(done.status === 200 && done.cookie, `completing the claim returned ${done.status}`)
+    assert(done.device?.role === 'editor', `the claimer is a ${done.device?.role}, not an editor`)
+    cookies.editor = done.cookie
+    ctx.editorDevice = done.device
+    ctx.firstSetCookie = done.setCookie
+  })
+  if (!cookies.editor) return report()
+
+  await check('a remote is paired through the real flow', async () => {
+    const paired = await pairDevice('remote', 'Harness remote')
+    assert(paired.device.role === 'remote', `paired as ${paired.device.role}`)
+    cookies.remote = paired.cookie
+    ctx.remoteDevice = paired.device
+  })
+  if (!cookies.remote) return report()
+
+  // The first look at state, before any command of this run could change it.
+  const { snapshot: firstSnapshot } = await connected()
 
   /* -- handshake ---------------------------------------------------------- */
   section('Handshake')
 
-  await check('no snapshot is sent before hello', async () => {
-    const c = await connect()
+  await check('no snapshot is sent before hello, even to a client with a valid cookie', async () => {
+    const c = await connect(WS_URL, { headers: { Cookie: cookies.editor } })
     const seen = await c.quiet(400)
     assert(seen.length === 0, `expected silence, got ${JSON.stringify(seen)}`)
   })
@@ -274,31 +659,26 @@ async function main() {
     assert('macros' in snapshot.state && 'screens' in snapshot.state, 'state is missing macros/screens')
   })
 
-  await check('editor snapshots carry catalogs; controller snapshots carry action state', async () => {
+  await check('editor snapshots carry catalogs; remote snapshots carry action state', async () => {
     const editor = await connected('editor')
     assert(
       editor.snapshot.catalogs && typeof editor.snapshot.catalogs === 'object',
       'editor snapshot should include catalogs (empty when no node is connected)',
     )
     assert(!('actionState' in editor.snapshot), 'an editor snapshot should not include actionState')
-    const controller = await connected('controller')
-    assert(!('catalogs' in controller.snapshot), 'controller snapshot should not include catalogs')
+    const remote = await connected('remote')
+    assert(!('catalogs' in remote.snapshot), 'remote snapshot should not include catalogs')
     // Present (possibly empty) once an action server is connected to produce readings.
-    const { actionState } = controller.snapshot
-    assert(actionState === undefined || typeof actionState === 'object', 'controller actionState should be an object')
+    const { actionState } = remote.snapshot
+    assert(actionState === undefined || typeof actionState === 'object', 'remote actionState should be an object')
   })
 
   await check('editors are sent catalogs when a node registers and disconnects', async () => {
     const { c: editor } = await connected('editor')
     const nodeId = uid('node')
-    const node = await connect()
-    node.send({
-      type: 'hello',
-      protocolVersion: PROTOCOL_VERSION,
-      role: 'node',
+    const { c: node } = await startNode({
       nodeId,
       label: 'Harness catalog node',
-      platform: 'linux',
       catalog: { groups: [{ id: 'g', label: 'G', actions: [{ actionId: 'x', label: 'X', actionFields: [] }] }] },
     })
     const added = await editor.next((m) => m.type === 'catalogs' && nodeId in m.catalogs)
@@ -307,15 +687,13 @@ async function main() {
     await editor.next((m) => m.type === 'catalogs' && !(nodeId in m.catalogs))
   })
 
-  await check('a controller may announce the screen it is viewing', async () => {
-    const c = await connect()
-    c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller', screenId: 'screen-1' })
-    const msg = await c.next((m) => m.type === 'snapshot')
-    assert(msg.type === 'snapshot', 'controller hello was not answered with a snapshot')
+  await check('a remote may announce the screen it is viewing', async () => {
+    const { first } = await tryHello(cookies.remote, 'remote', { screenId: 'screen-1' })
+    assert(first.type === 'snapshot', 'remote hello was not answered with a snapshot')
   })
 
   await check('a version mismatch is refused and the socket closed', async () => {
-    const c = await connect()
+    const c = await connect(WS_URL, { headers: { Cookie: cookies.editor } })
     c.send({ type: 'hello', protocolVersion: 99, role: 'editor' })
     const msg = await c.next(isError)
     assert(
@@ -325,17 +703,8 @@ async function main() {
     await c.waitClose()
   })
 
-  await check('a loopback node hello receives plugin sync', async () => {
-    const c = await connect()
-    c.send({
-      type: 'hello',
-      protocolVersion: PROTOCOL_VERSION,
-      role: 'node',
-      nodeId: uid('node'),
-      label: 'Harness fake node',
-      platform: 'linux',
-      catalog: { groups: [] },
-    })
+  await check('an enrolled action server hello receives plugin sync', async () => {
+    const { c } = await startNode({ label: 'Harness fake node' })
     const sync = await c.next((m) => m.type === 'plugin-sync')
     assert(Array.isArray(sync.plugins), 'missing desired plugin set')
     assert(!c.closed, 'the node connection was closed')
@@ -344,17 +713,7 @@ async function main() {
   section('Plugin distribution')
   await check('install, sync, serve, update, reject secrets, and delete', async () => {
     const { c: editor } = await connected()
-    const node = await connect()
-    node.send({
-      type: 'hello',
-      protocolVersion: PROTOCOL_VERSION,
-      role: 'node',
-      nodeId: uid('plugin-node'),
-      label: 'Plugin node',
-      platform: 'linux',
-      catalog: { groups: [] },
-      plugins: [],
-    })
+    const { c: node } = await startNode({ nodeId: uid('plugin-node'), label: 'Plugin node', plugins: [] })
     await node.next((m) => m.type === 'plugin-sync')
     const id = uid('test-plugin')
     const encode = (value) => Buffer.from(value).toString('base64')
@@ -400,6 +759,8 @@ async function main() {
         response.headers.get('cache-control') === 'public, max-age=31536000, immutable',
       'wrong asset headers',
     )
+    // Plugin UI is open to everyone, and the one place CORS stays so `pnpm dev` can import it.
+    assert(response.headers.get('access-control-allow-origin') === '*', 'plugin assets lost their CORS header')
     assert((await fetch(`${HTTP_URL}/plugins/${id}/${'0'.repeat(64)}/ui.mjs`)).status === 404, 'wrong sha served')
     editor.send({ type: 'update-plugin', pluginId: id, settings: { host: 'example' } })
     assert(
@@ -456,18 +817,7 @@ async function main() {
   })
   await check('failed sync attempts are suppressed until the package changes', async () => {
     const { c: editor } = await connected()
-    const node = await connect()
-    const hello = {
-      type: 'hello',
-      protocolVersion: PROTOCOL_VERSION,
-      role: 'node',
-      nodeId: uid('sync-node'),
-      label: 'Sync',
-      platform: 'linux',
-      catalog: { groups: [] },
-      plugins: [],
-    }
-    node.send(hello)
+    const { c: node, hello } = await startNode({ nodeId: uid('sync-node'), label: 'Sync', plugins: [] })
     await node.next((m) => m.type === 'plugin-sync')
     const id = uid('sync-plugin')
     const encode = (v) => Buffer.from(v).toString('base64')
@@ -499,8 +849,8 @@ async function main() {
     await editor.next((m) => m.type === 'state-patch' && m.plugins?.[id] === null)
     node.close()
   })
-  await check('controllers cannot install, send secrets or test plugins', async () => {
-    const { c } = await connected('controller')
+  await check('remotes cannot install, send secrets or test plugins', async () => {
+    const { c } = await connected('remote')
     c.send({ type: 'install-plugin', requestId: 'forbidden', files: {} })
     assert(
       (await c.next((m) => m.type === 'action-result' && m.requestId === 'forbidden')).error.code === 'forbidden',
@@ -812,7 +1162,19 @@ async function main() {
   await check('migration, routing errors, forwarding and catalog refresh', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-gateway-'))
     const legacy = { ...makeMacro('Legacy', 'legacy'), actionId: 'keyCombo' }
-    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ macros: { legacy }, screens: {}, settings: {} }))
+    // A remote only reaches macros that sit on a screen, so the legacy one is placed on one.
+    const screen = makeScreen(1, 1, 'fixture-screen')
+    screen.macroRows[0].macrosIds[0] = 'legacy'
+    fs.writeFileSync(
+      path.join(dir, 'state.json'),
+      JSON.stringify({ macros: { legacy }, screens: { [screen.id]: screen }, settings: {} }),
+    )
+    // This fixture has no HTTP server to pair through, so its credentials are written down instead.
+    const seeded = seedDevices(dir, {
+      editor: { role: 'editor' },
+      remote: { role: 'remote' },
+      node: { role: 'action-server', nodeId: 'fixture' },
+    })
     const port = await new Promise((resolve, reject) => {
       const server = net.createServer()
       server.on('error', reject)
@@ -842,7 +1204,7 @@ async function main() {
           reject(new Error('isolated gateway exited'))
         })
       })
-      const editor = await open(url)
+      const editor = await open(url, { headers: { Cookie: seeded.editor.cookie } })
       local.push(editor)
       editor.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'editor' })
       const snapshot = await editor.next((m) => m.type === 'snapshot')
@@ -853,12 +1215,12 @@ async function main() {
           'core-keyboard/keyCombo',
         'migration was not persisted',
       )
-      const controller = await open(url)
-      local.push(controller)
-      controller.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller' })
-      await controller.next((m) => m.type === 'snapshot')
-      controller.send({ type: 'macro-trigger', requestId: 'offline', macroId: 'legacy' })
-      const offline = await controller.next((m) => m.type === 'action-result')
+      const remote = await open(url, { headers: { Cookie: seeded.remote.cookie } })
+      local.push(remote)
+      remote.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'remote' })
+      await remote.next((m) => m.type === 'snapshot')
+      remote.send({ type: 'macro-trigger', requestId: 'offline', macroId: 'legacy' })
+      const offline = await remote.next((m) => m.type === 'action-result')
       assert(
         offline.requestId === 'offline' && !offline.ok && offline.error.code === 'node-offline',
         'offline result incorrect',
@@ -869,7 +1231,8 @@ async function main() {
       const hello = (availability) => ({
         type: 'hello',
         protocolVersion: PROTOCOL_VERSION,
-        role: 'node',
+        role: 'action-server',
+        secret: seeded.node.secret,
         nodeId: 'fixture',
         local: true,
         label: 'Fixture',
@@ -896,8 +1259,8 @@ async function main() {
         await editor.next(
           (m) => m.type === 'catalogs' && m.catalogs.fixture?.groups[0].actions[0].availability.status === status,
         )
-        controller.send({ type: 'macro-trigger', requestId: status, macroId: 'legacy' })
-        const result = await controller.next((m) => m.type === 'action-result' && m.requestId === status)
+        remote.send({ type: 'macro-trigger', requestId: status, macroId: 'legacy' })
+        const result = await remote.next((m) => m.type === 'action-result' && m.requestId === status)
         assert(
           !result.ok && result.error.code === code && result.error.details.status === status,
           `wrong ${status} result`,
@@ -909,7 +1272,7 @@ async function main() {
         await editor.next(
           (m) => m.type === 'catalogs' && m.catalogs.fixture?.groups[0].actions[0].availability.status === status,
         )
-        controller.send({ type: 'macro-trigger', requestId: status, macroId: 'legacy' })
+        remote.send({ type: 'macro-trigger', requestId: status, macroId: 'legacy' })
         const run = await node.next((m) => m.type === 'run-action')
         const response = {
           type: 'action-result',
@@ -918,24 +1281,24 @@ async function main() {
           error: { code: 'plugin-error', message: 'failed' },
         }
         node.send(response)
-        const result = await controller.next((m) => m.type === 'action-result' && m.requestId === status)
+        const result = await remote.next((m) => m.type === 'action-result' && m.requestId === status)
         assert(
           JSON.stringify(result) === JSON.stringify({ ...response, requestId: status }),
           'node result changed or was not forwarded',
         )
       }
-      const second = await open(url)
+      const second = await open(url, { headers: { Cookie: seeded.remote.cookie } })
       local.push(second)
-      second.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller' })
+      second.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'remote' })
       await second.next((m) => m.type === 'snapshot')
-      controller.send({ type: 'macro-trigger', requestId: 'shared', macroId: 'legacy' })
+      remote.send({ type: 'macro-trigger', requestId: 'shared', macroId: 'legacy' })
       second.send({ type: 'macro-trigger', requestId: 'shared', macroId: 'legacy' })
       const firstRun = await node.next((m) => m.type === 'run-action')
       const secondRun = await node.next((m) => m.type === 'run-action')
       assert(firstRun.requestId !== secondRun.requestId, 'routed request ids collided')
       node.send({ type: 'action-result', requestId: firstRun.requestId, ok: true })
       node.send({ type: 'action-result', requestId: secondRun.requestId, ok: true })
-      assert((await controller.next((m) => m.type === 'action-result')).requestId === 'shared', 'first id changed')
+      assert((await remote.next((m) => m.type === 'action-result')).requestId === 'shared', 'first id changed')
       assert((await second.next((m) => m.type === 'action-result')).requestId === 'shared', 'second id changed')
     } finally {
       for (const c of local) c.close()
@@ -947,14 +1310,9 @@ async function main() {
 
   await check('in-flight caps apply across request types and recover on result and disconnect', async () => {
     const nodeId = uid('cap-node')
-    const node = await connect()
-    node.send({
-      type: 'hello',
-      protocolVersion: PROTOCOL_VERSION,
-      role: 'node',
+    const { c: node } = await startNode({
       nodeId,
       label: 'Cap',
-      platform: 'linux',
       catalog: {
         groups: [{ id: 'g', label: 'G', actions: [{ actionId: 'cap/action', label: 'Cap', actionFields: [] }] }],
       },
@@ -1007,11 +1365,10 @@ async function main() {
       // cmd.exe has no `touch`.
       parameters: { command: process.platform === 'win32' ? `type nul > "${marker}"` : `touch "${marker}"` },
     }
-    editor.send({ type: 'upsert-macro', macro })
-    await editor.next(isPatch)
+    await placeMacro(editor, macro)
 
-    const { c: controller } = await connected('controller')
-    controller.send({ type: 'macro-trigger', requestId: uid('request'), macroId: macro.id })
+    const { c: remote } = await connected('remote')
+    remote.send({ type: 'macro-trigger', requestId: uid('request'), macroId: macro.id })
 
     const deadline = Date.now() + TIMEOUT
     while (!fs.existsSync(marker) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100))
@@ -1027,13 +1384,12 @@ async function main() {
       actionId: 'core-system/openUrl',
       parameters: { url: 'file:///etc/passwd' },
     }
-    editor.send({ type: 'upsert-macro', macro })
-    await editor.next(isPatch)
+    await placeMacro(editor, macro)
 
-    const { c: controller } = await connected('controller')
+    const { c: remote } = await connected('remote')
     const requestId = uid('request')
-    controller.send({ type: 'macro-trigger', requestId, macroId: macro.id })
-    const result = await controller.next((m) => m.type === 'action-result' && m.requestId === requestId)
+    remote.send({ type: 'macro-trigger', requestId, macroId: macro.id })
+    const result = await remote.next((m) => m.type === 'action-result' && m.requestId === requestId)
     assert(!result.ok, 'a file: URL was opened')
     assert(/http/.test(result.error?.message ?? ''), `unexpected error: ${JSON.stringify(result.error)}`)
   })
@@ -1045,13 +1401,12 @@ async function main() {
       actionId: 'core-system/openUrl',
       parameters: { url: 'example.com, file:///etc/passwd' },
     }
-    editor.send({ type: 'upsert-macro', macro })
-    await editor.next(isPatch)
+    await placeMacro(editor, macro)
 
-    const { c: controller } = await connected('controller')
+    const { c: remote } = await connected('remote')
     const requestId = uid('request')
-    controller.send({ type: 'macro-trigger', requestId, macroId: macro.id })
-    const result = await controller.next((m) => m.type === 'action-result' && m.requestId === requestId)
+    remote.send({ type: 'macro-trigger', requestId, macroId: macro.id })
+    const result = await remote.next((m) => m.type === 'action-result' && m.requestId === requestId)
     assert(!result.ok, 'a list with a file: URL was opened')
     assert(/file:/.test(result.error?.message ?? ''), `error does not name the bad URL: ${JSON.stringify(result.error)}`)
   })
@@ -1081,19 +1436,14 @@ async function main() {
   /* -- errors -------------------------------------------------------------- */
   section('Live action state')
 
-  await check('a viewed stateful macro is watched, reported to controllers, and unwatched', async () => {
+  await check('a viewed stateful macro is watched, reported to remotes, and unwatched', async () => {
     // A fake node with a uniquely named toggle action, so the real action
     // server never claims it.
     const actionId = uid('harnessToggle')
     const stateNodeId = uid('node')
-    const node = await connect()
-    node.send({
-      type: 'hello',
-      protocolVersion: PROTOCOL_VERSION,
-      role: 'node',
+    const { c: node } = await startNode({
       nodeId: stateNodeId,
       label: 'Harness state node',
-      platform: 'linux',
       catalog: {
         groups: [
           {
@@ -1129,8 +1479,8 @@ async function main() {
     })
     await editor.next(isPatch)
 
-    const { c: controller } = await connected('controller')
-    controller.send({ type: 'view-screen', screenId: screen.id })
+    const { c: remote } = await connected('remote')
+    remote.send({ type: 'view-screen', screenId: screen.id })
     const watch = await node.next((m) => m.type === 'watch-actions' && m.actions.length > 0)
     assert(watch.actions[0].actionId === actionId, `expected ${actionId} watched, got ${JSON.stringify(watch.actions)}`)
     const key = watch.actions[0].key
@@ -1139,13 +1489,13 @@ async function main() {
       type: 'action-state',
       states: [{ key, nodeId: 'n', value: true, updatedAt: Date.now() }],
     })
-    const state = await controller.next((m) => m.type === 'action-state')
-    assert(state.states[0].key === key && state.states[0].value === true, 'the reading did not reach the controller')
+    const state = await remote.next((m) => m.type === 'action-state')
+    assert(state.states[0].key === key && state.states[0].value === true, 'the reading did not reach the remote')
 
-    const { snapshot: late } = await connected('controller')
-    assert(late.actionState?.[key]?.value === true, 'a later controller snapshot is missing the cached reading')
+    const { snapshot: late } = await connected('remote')
+    assert(late.actionState?.[key]?.value === true, 'a later remote snapshot is missing the cached reading')
 
-    controller.send({ type: 'view-screen', screenId: null })
+    remote.send({ type: 'view-screen', screenId: null })
     const unwatch = await node.next((m) => m.type === 'watch-actions')
     assert(unwatch.actions.length === 0, `expected an empty watch list, got ${JSON.stringify(unwatch.actions)}`)
     node.close()
@@ -1240,105 +1590,832 @@ async function main() {
     assert(snapshot.state.macros[macroB.id].name === 'From B', "B's macro was overwritten")
   })
 
-  /* -- pairing ------------------------------------------------------------- */
-  section('Pairing')
+  /* -- pairing and devices ------------------------------------------------- */
+  section('Pairing and devices')
 
-  // Both halves need something only the environment can supply: the token the
-  // server is enforcing, and an address that is not loopback. Without either,
-  // these checks would pass for the wrong reason, so they skip instead.
-  const token = readToken()
-  const remoteUrl = await remoteWsUrl()
+  const host = new URL(WS_URL).hostname
+  /** Waits until `socket` is closed by the master and has been sent no state. */
+  const refusedAndClosed = async (c) => {
+    await c.waitClose()
+    assert(!(await c.quiet(100)).some((m) => m.type === 'snapshot'), 'a refused client was sent a snapshot')
+  }
 
-  await check('a local client needs no token', async () => {
-    const { snapshot } = await connected('controller')
-    assert(snapshot.type === 'snapshot', 'a loopback controller was not given a snapshot')
+  // A ticket and an enrollment token are made now so they can age out while the
+  // rest of the section runs. The two checks at the end collect the verdict.
+  const expiry = {}
+  let expirySkip = null
+  try {
+    if (TICKET_TTL <= SHORT) {
+      const flow = await requestPairing('remote', 'Ticket expiry')
+      try {
+        const { answer } = await confirmPairing(flow)
+        flow.requester.send({ type: 'pair-answer', requestId: flow.prompt.requestId, choice: answer })
+        const ticket = (await flow.requester.next((m) => m.type === 'pair-result')).ticket
+        expiry.ticket = sleep(TICKET_TTL + 300).then(() => completeTicket(ticket))
+      } finally {
+        await closePairing(flow.editor, flow.requester)
+      }
+    }
+    if (ENROLL_TTL <= SHORT) {
+      const token = await mintToken('Token expiry')
+      expiry.enroll = sleep(ENROLL_TTL + 300).then(() => enroll(token.token, uid('node')))
+    }
+  } catch (err) {
+    expirySkip = `the probe could not be set up: ${err.message}`
+  }
+  for (const probe of Object.values(expiry)) probe.catch(() => {})
+
+  /* claim and the websocket gate */
+
+  await check('after the claim, claim is refused and bootstrap.json is gone', async () => {
+    assert(!fs.existsSync(BOOTSTRAP_FILE), 'bootstrap.json is still on disk')
+    const c = await connect()
+    c.send({ type: 'claim', code: setupCode })
+    assert((await c.next(isError)).error.code === 'bad-code', 'a claim after the install was claimed was not refused')
+    const s = await session()
+    assert(s.claimed === true && s.claimOpen === false, `unexpected session ${JSON.stringify(s)}`)
   })
 
-  if (!token) {
-    skip(
-      'the local editor is told the pairing token',
-      'set MACROTOUCH_DATA_DIR to the directory the server under test is using',
-    )
-  } else {
-    await check('the local editor is told the pairing token', async () => {
-      const { snapshot } = await connected('editor')
-      assert(snapshot.pairingToken === token, `expected the token from ${TOKEN_FILE}, got ${snapshot.pairingToken}`)
-    })
-
-    await check('a controller is never told the pairing token', async () => {
-      const { snapshot } = await connected('controller')
-      assert(snapshot.pairingToken === undefined, 'a controller snapshot carried the pairing token')
-    })
-  }
-
-  if (!remoteUrl) {
-    skip('a remote client without a token is refused', 'no non-loopback interface, so the gate cannot be exercised')
-    skip('a remote client with a stale token is refused', 'no non-loopback interface')
-    skip('a remote client with a valid token is let in', 'no non-loopback interface')
-    skip('regenerating the token drops remote clients', 'no non-loopback interface')
-  } else {
-    await check('a remote client without a token is refused', async () => {
-      const c = await connect(remoteUrl)
-      c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller' })
-      const msg = await c.next(isError)
-      assert(msg.error.code === 'invalid-token', `expected invalid-token, got ${msg.error.code}`)
-      await c.waitClose()
-      // The point of the ticket: a refused client gets no state at all.
-      const seen = await c.quiet(200)
-      assert(!seen.some((m) => m.type === 'snapshot'), 'a refused client was sent a snapshot')
-    })
-
-    await check('a remote client with a stale token is refused', async () => {
-      const c = await connect(remoteUrl)
-      c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller', token: 'not-the-token' })
-      const msg = await c.next(isError)
-      assert(msg.error.code === 'invalid-token', `expected invalid-token, got ${msg.error.code}`)
-      await c.waitClose()
-    })
-
-    if (!token) {
-      skip('a remote client with a valid token is let in', 'set MACROTOUCH_DATA_DIR')
-      skip('regenerating the token drops remote clients', 'set MACROTOUCH_DATA_DIR')
-    } else {
-      await check('a remote client with a valid token is let in', async () => {
-        const c = await connect(remoteUrl)
-        c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller', token })
-        const snapshot = await c.next((m) => m.type === 'snapshot')
-        assert(snapshot.state, 'a paired remote client got a snapshot with no state')
-      })
-
-      await check('a remote editor cannot regenerate the token', async () => {
-        const c = await connect(remoteUrl)
-        c.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'editor', token })
-        await c.next((m) => m.type === 'snapshot')
-        c.send({ type: 'regenerate-token' })
-        const msg = await c.next(isError)
-        assert(msg.error.code === 'invalid-message', `expected invalid-message, got ${msg.error.code}`)
-      })
-
-      // Last, because it invalidates the token every check above relies on.
-      await check('regenerating the token drops remote clients', async () => {
-        const remote = await connect(remoteUrl)
-        remote.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller', token })
-        await remote.next((m) => m.type === 'snapshot')
-
-        const { c: editor } = await connected('editor')
-        editor.send({ type: 'regenerate-token' })
-
-        const issued = await editor.next((m) => m.type === 'pairing-token')
-        assert(issued.token !== token, 'regenerate-token handed back the same token')
-        assert(readToken() === issued.token, 'the new token was not persisted')
-
-        await remote.waitClose()
-        assert(!editor.closed, 'the local editor was dropped along with the remote clients')
-
-        const stale = await connect(remoteUrl)
-        stale.send({ type: 'hello', protocolVersion: PROTOCOL_VERSION, role: 'controller', token })
-        const msg = await stale.next(isError)
-        assert(msg.error.code === 'invalid-token', `the old token still works: got ${msg.error.code}`)
-      })
+  await check('hello with no cookie is refused with not-paired and the socket closes, for each browser role', async () => {
+    for (const role of ['editor', 'remote']) {
+      const { c, first } = await tryHello(null, role)
+      assert(errorCode(first) === 'not-paired', `${role}: expected not-paired, got ${errorCode(first)}`)
+      await refusedAndClosed(c)
     }
+  })
+
+  await check('a cookie that names no device is refused the same way', async () => {
+    for (const role of ['editor', 'remote']) {
+      const { c, first } = await tryHello('mt_device=not-a-real-secret', role)
+      assert(errorCode(first) === 'not-paired', `${role}: expected not-paired, got ${errorCode(first)}`)
+      await refusedAndClosed(c)
+    }
+  })
+
+  await check('a forwarded address grants nothing on the websocket', async () => {
+    const { c, first } = await tryHello(null, 'editor', { headers: { 'x-forwarded-for': '127.0.0.1' } })
+    assert(errorCode(first) === 'not-paired', `expected not-paired, got ${errorCode(first)}`)
+    await refusedAndClosed(c)
+  })
+
+  await check('an Origin with a foreign hostname is refused with bad-origin; the same hostname on another port is not', async () => {
+    for (const origin of ['http://evil.example', `http://${host}.evil.example`]) {
+      const c = await connect(WS_URL, { headers: { Cookie: cookies.editor, Origin: origin } })
+      assert((await c.next(isError)).error.code === 'bad-origin', `${origin} was not refused with bad-origin`)
+      await c.waitClose()
+    }
+    const { first } = await tryHello(cookies.editor, 'editor', { headers: { Origin: `http://${host}:9` } })
+    assert(first.type === 'snapshot', `a matching hostname on another port got ${errorCode(first)}`)
+  })
+
+  await check('a remote cookie cannot say hello as editor, and an editor cookie can say hello as remote', async () => {
+    const refused = await tryHello(cookies.remote, 'editor')
+    assert(errorCode(refused.first) === 'wrong-role', `expected wrong-role, got ${errorCode(refused.first)}`)
+    await refusedAndClosed(refused.c)
+    const accepted = await tryHello(cookies.editor, 'remote')
+    assert(accepted.first.type === 'snapshot', `an editor as remote got ${errorCode(accepted.first)}`)
+    assert(accepted.first.device.role === 'editor', 'the snapshot names the wrong device')
+  })
+
+  await check('an action-server secret needs its own nodeId, and no other credential counts as one', async () => {
+    const cred = await enrollNode()
+    const asHello = async (hello) => {
+      const c = await connect()
+      c.send(hello)
+      return { c, first: await c.next((m) => m.type === 'plugin-sync' || isError(m)) }
+    }
+    assert((await asHello(nodeHello(cred))).first.type === 'plugin-sync', 'the enrolled action server was refused')
+    const other = await asHello(nodeHello({ ...cred, nodeId: uid('other') }))
+    assert(errorCode(other.first) === 'wrong-role', `a wrong nodeId got ${errorCode(other.first)}`)
+    await other.c.waitClose()
+    const editorSecret = await asHello(nodeHello({ ...cred, secret: secretOf(cookies.editor) }))
+    assert(errorCode(editorSecret.first) === 'wrong-role', `an editor secret as action server got ${errorCode(editorSecret.first)}`)
+    const bogus = await asHello(nodeHello({ ...cred, secret: 'nope' }))
+    assert(errorCode(bogus.first) === 'not-paired', `a bogus secret got ${errorCode(bogus.first)}`)
+    for (const role of ['editor', 'remote']) {
+      const { first } = await tryHello(`mt_device=${cred.secret}`, role)
+      assert(errorCode(first) === 'wrong-role', `an action-server secret as a ${role} cookie got ${errorCode(first)}`)
+    }
+  })
+
+  /* pairing */
+
+  await check('pair-request with no heartbeat is refused with pairing-closed', async () => {
+    assert(!(await session()).pairingMode, 'pairing mode is on with no editor heartbeating')
+    const c = await connect()
+    c.send({ type: 'pair-request', role: 'remote', label: 'Too early' })
+    const msg = await c.next(isError)
+    assert(msg.error.code === 'pairing-closed', `expected pairing-closed, got ${msg.error.code}`)
+  })
+
+  await check('after a heartbeat a request is pending and only the heartbeating editor is prompted; a second is busy', async () => {
+    const { c: idle } = await connected('editor')
+    const flow = await requestPairing('remote', 'First request')
+    try {
+      assert(flow.prompt.role === 'remote' && flow.prompt.label === 'First request', JSON.stringify(flow.prompt))
+      assert(flow.prompt.ip && typeof flow.prompt.userAgent === 'string', 'the prompt carries no address or user agent')
+      assert(flow.prompt.expiresAt === flow.pending.expiresAt && flow.pending.expiresAt > Date.now(), 'bad expiry')
+      const second = await connect()
+      second.send({ type: 'pair-request', role: 'remote', label: 'Second request' })
+      assert((await second.next(isError)).error.code === 'pairing-busy', 'a second request was not busy')
+      assert(!(await idle.quiet(200)).some((m) => m.type === 'pair-prompt'), 'an editor that is not heartbeating was prompted')
+    } finally {
+      await closePairing(flow.editor, flow.requester)
+    }
+  })
+
+  await check('a rejected request ends with pair-failed, and editors are told it closed', async () => {
+    const flow = await requestPairing('remote', 'Rejected')
+    try {
+      flow.editor.send({ type: 'pair-decision', requestId: flow.prompt.requestId, accept: false })
+      const result = await flow.requester.next((m) => m.type === 'pair-result')
+      assert(result.ok === false && !result.ticket, 'a rejection produced a ticket')
+      assert((await flow.requester.next(isError)).error.code === 'pair-failed', 'expected pair-failed')
+      const closed = await flow.editor.next((m) => m.type === 'pair-closed' && m.requestId === flow.prompt.requestId)
+      assert(closed.outcome === 'rejected', `outcome was ${closed.outcome}`)
+    } finally {
+      await closePairing(flow.editor, flow.requester)
+    }
+  })
+
+  await check('a wrong number fails the request, and there is no second attempt', async () => {
+    const flow = await requestPairing('remote', 'Wrong number')
+    try {
+      const { answer, choices } = await confirmPairing(flow)
+      const wrong = choices.find((n) => n !== answer)
+      flow.requester.send({ type: 'pair-answer', requestId: flow.prompt.requestId, choice: wrong })
+      const result = await flow.requester.next((m) => m.type === 'pair-result')
+      assert(result.ok === false && !result.ticket, 'a wrong number produced a ticket')
+      assert((await flow.requester.next(isError)).error.code === 'pair-failed', 'expected pair-failed')
+      const closed = await flow.editor.next((m) => m.type === 'pair-closed' && m.requestId === flow.prompt.requestId)
+      assert(closed.outcome === 'failed', `outcome was ${closed.outcome}`)
+      flow.requester.send({ type: 'pair-answer', requestId: flow.prompt.requestId, choice: answer })
+      assert((await flow.requester.next(isError)).error.code === 'pair-failed', 'a second attempt was not refused')
+      assert(!(await flow.requester.quiet(150)).some((m) => m.type === 'pair-result' && m.ok), 'a second attempt paired')
+    } finally {
+      await closePairing(flow.editor, flow.requester)
+    }
+  })
+
+  await check('the right number gives a working cookie, and its ticket cannot be completed twice', async () => {
+    const flow = await requestPairing('remote', 'Ticket test')
+    try {
+      const { answer } = await confirmPairing(flow)
+      // Only the socket that asked may answer.
+      const thief = await connect()
+      thief.send({ type: 'pair-answer', requestId: flow.prompt.requestId, choice: answer })
+      assert((await thief.next(isError)).error.code === 'pair-failed', 'another socket answered for the requester')
+      flow.requester.send({ type: 'pair-answer', requestId: flow.prompt.requestId, choice: answer })
+      const result = await flow.requester.next((m) => m.type === 'pair-result')
+      assert(result.ok && result.ticket, 'the right number did not give a ticket')
+      const closed = await flow.editor.next((m) => m.type === 'pair-closed' && m.requestId === flow.prompt.requestId)
+      assert(closed.outcome === 'paired', `outcome was ${closed.outcome}`)
+
+      const done = await completeTicket(result.ticket)
+      assert(done.status === 200 && done.cookie, `complete returned ${done.status}`)
+      assert(done.device.role === 'remote' && done.device.name === 'Ticket test', JSON.stringify(done.device))
+      const { first } = await tryHello(done.cookie, 'remote')
+      assert(first.type === 'snapshot' && first.device.id === done.device.id, 'the new cookie does not work')
+
+      const again = await completeTicket(result.ticket)
+      assert(again.status === 401 && !again.setCookie, `a used ticket returned ${again.status}`)
+      assert((await completeTicket('not-a-ticket')).status === 401, 'a made-up ticket was accepted')
+    } finally {
+      await closePairing(flow.editor, flow.requester)
+    }
+  })
+
+  await check('a requester that disconnects frees the slot, and editors are told it was cancelled', async () => {
+    const flow = await requestPairing('remote', 'Walks away')
+    try {
+      flow.requester.close()
+      const closed = await flow.editor.next((m) => m.type === 'pair-closed' && m.requestId === flow.prompt.requestId)
+      assert(closed.outcome === 'cancelled', `outcome was ${closed.outcome}`)
+      const next = await connect()
+      next.send({ type: 'pair-request', role: 'remote', label: 'Next' })
+      assert((await next.next((m) => m.type === 'pair-pending' || isError(m))).type === 'pair-pending', 'the slot is still taken')
+      next.close()
+    } finally {
+      await closePairing(flow.editor, flow.requester)
+    }
+  })
+
+  if (REQUEST_TTL > SHORT) {
+    skip('an unanswered request expires with pair-expired', `needs MACROTOUCH_PAIR_REQUEST_TTL_MS <= ${SHORT} on both sides`)
+  } else {
+    await check('an unanswered request expires with pair-expired', async () => {
+      const flow = await requestPairing('remote', 'Expires')
+      // The editor keeps heartbeating, or it would stop hearing about the request.
+      const beat = setInterval(() => flow.editor.send({ type: 'pair-heartbeat' }), Math.max(100, HEARTBEAT_TTL / 3))
+      try {
+        const wait = REQUEST_TTL + 2000
+        assert((await flow.requester.next(isError, wait)).error.code === 'pair-expired', 'expected pair-expired')
+        const result = await flow.requester.next((m) => m.type === 'pair-result')
+        assert(result.ok === false, 'an expired request paired')
+        const closed = await flow.editor.next((m) => m.type === 'pair-closed' && m.requestId === flow.prompt.requestId)
+        assert(closed.outcome === 'expired', `outcome was ${closed.outcome}`)
+        const next = await connect()
+        next.send({ type: 'pair-request', role: 'remote', label: 'After expiry' })
+        assert((await next.next((m) => m.type === 'pair-pending' || isError(m))).type === 'pair-pending', 'the slot is still taken')
+        next.close()
+      } finally {
+        clearInterval(beat)
+        await closePairing(flow.editor, flow.requester)
+      }
+    })
   }
+
+  if (HEARTBEAT_TTL > SHORT) {
+    skip('pairing mode turns off when heartbeats stop, and the next heartbeat starts a new window', `needs MACROTOUCH_PAIRING_HEARTBEAT_TTL_MS <= ${SHORT}`)
+  } else {
+    await check('pairing mode turns off when heartbeats stop, and the next heartbeat starts a new window', async () => {
+      const { c: editor } = await connected('editor')
+      await editor.next((m) => m.type === 'pairing-mode')
+      try {
+        editor.send({ type: 'pair-heartbeat' })
+        const on = await editor.next((m) => m.type === 'pairing-mode' && m.on)
+        assert(on.capped === false && on.expiresAt > Date.now(), `bad mode ${JSON.stringify(on)}`)
+        const off = await editor.next((m) => m.type === 'pairing-mode' && !m.on, HEARTBEAT_TTL + 2000)
+        assert(off.capped === false, 'a lapse was reported as the cap')
+        editor.send({ type: 'pair-heartbeat' })
+        const again = await editor.next((m) => m.type === 'pairing-mode' && m.on)
+        assert(again.expiresAt > on.expiresAt, 'the second window did not start fresh')
+      } finally {
+        await closePairing(editor)
+      }
+    })
+  }
+
+  if (CAP > 15000 || HEARTBEAT_TTL > SHORT) {
+    skip('the cap ends pairing mode with capped: true until resume-pairing', 'needs MACROTOUCH_PAIRING_CAP_MS <= 15000 and a short heartbeat TTL')
+  } else {
+    await check('the cap ends pairing mode with capped: true until resume-pairing', async () => {
+      const { c: editor } = await connected('editor')
+      await editor.next((m) => m.type === 'pairing-mode')
+      const beat = setInterval(() => editor.send({ type: 'pair-heartbeat' }), Math.max(100, HEARTBEAT_TTL / 3))
+      try {
+        editor.send({ type: 'pair-heartbeat' })
+        const on = await editor.next((m) => m.type === 'pairing-mode' && m.on)
+        assert(on.expiresAt - Date.now() <= CAP + 500, 'the window is longer than the cap')
+        const capped = await editor.next((m) => m.type === 'pairing-mode' && !m.on, CAP + 3000)
+        assert(capped.capped === true, 'the cap was not reported as capped')
+        // Heartbeats are still arriving, and must not turn it back on.
+        await sleep(HEARTBEAT_TTL)
+        assert(!(await session()).pairingMode, 'a heartbeat re-enabled pairing after the cap')
+        const requester = await connect()
+        requester.send({ type: 'pair-request', role: 'remote', label: 'After the cap' })
+        assert((await requester.next(isError)).error.code === 'pairing-closed', 'a request was accepted after the cap')
+        editor.send({ type: 'resume-pairing' })
+        const back = await editor.next((m) => m.type === 'pairing-mode' && m.on)
+        assert(back.capped === false, 'resume did not clear the cap')
+        assert((await session()).pairingMode, 'pairing is off after resume-pairing')
+      } finally {
+        clearInterval(beat)
+        await closePairing(editor)
+      }
+    })
+  }
+
+  /* enrollment */
+
+  await check('an enrollment token is one-time, and unknown tokens fail with pair-failed', async () => {
+    const token = await mintToken('Token test')
+    assert(token.token && token.expiresAt > Date.now(), 'no token or expiry')
+    assert(token.expiresAt <= Date.now() + ENROLL_TTL + 1000, 'the token lives longer than its TTL')
+    const nodeId = uid('node')
+    const first = await enroll(token.token, nodeId, 'Token test')
+    assert(first.type === 'enrolled' && first.secret && first.deviceId, `first use answered ${errorCode(first)}`)
+    const second = await enroll(token.token, uid('node'))
+    assert(errorCode(second) === 'pair-failed', `a used token answered ${errorCode(second)}`)
+    assert(errorCode(await enroll('not-a-token', uid('node'))) === 'pair-failed', 'an unknown token was accepted')
+    const c = await connect()
+    c.send(nodeHello({ nodeId, label: 'Token test', secret: first.secret }))
+    assert((await c.next((m) => m.type === 'plugin-sync' || isError(m))).type === 'plugin-sync', 'the new secret was refused')
+  })
+
+  if (!expiry.ticket) {
+    skip('a ticket expires', expirySkip ?? `needs MACROTOUCH_TICKET_TTL_MS <= ${SHORT} on both sides`)
+  } else {
+    await check('a ticket expires', async () => {
+      const late = await expiry.ticket
+      assert(late.status === 401 && !late.setCookie, `an expired ticket returned ${late.status}`)
+    })
+  }
+
+  if (!expiry.enroll) {
+    skip('an enrollment token expires', expirySkip ?? `needs MACROTOUCH_ENROLL_TTL_MS <= ${SHORT} on both sides`)
+  } else {
+    await check('an enrollment token expires', async () => {
+      const late = await expiry.enroll
+      assert(errorCode(late) === 'pair-failed', `an expired token answered ${errorCode(late)}`)
+    })
+  }
+
+  /* devices */
+
+  await check('editors get the device list in the snapshot and again on every change, without secrets', async () => {
+    const { c: editor, snapshot } = await connected('editor')
+    assert(snapshot.device?.id === ctx.editorDevice.id && snapshot.device.role === 'editor', 'the snapshot names the wrong device')
+    const mine = snapshot.devices?.find((d) => d.id === ctx.editorDevice.id)
+    assert(mine?.online === true, 'the editor does not see itself online')
+    assert(snapshot.devices.some((d) => d.id === ctx.remoteDevice.id), 'the paired remote is not listed')
+    for (const d of snapshot.devices) assert(!('secretHash' in d) && !('secret' in d), 'a secret reached an editor')
+    const added = await pairDevice('remote', 'Devices test')
+    const list = await editor.next((m) => m.type === 'devices' && m.devices.some((d) => d.id === added.device.id))
+    const entry = list.devices.find((d) => d.id === added.device.id)
+    assert(entry.name === 'Devices test' && entry.role === 'remote' && entry.online === false, JSON.stringify(entry))
+  })
+
+  await check('a remote is sent its own device and no device list', async () => {
+    const { snapshot } = await connected('remote')
+    assert(snapshot.device?.id === ctx.remoteDevice.id && snapshot.device.role === 'remote', 'wrong device record')
+    assert(!('devices' in snapshot), 'a remote was sent the device list')
+    assert(!('catalogs' in snapshot) && !('nodes' in snapshot), 'a remote was sent editor-only fields')
+  })
+
+  await check('hello and close stamp lastSeenAt and lastAddress, and online follows the connection', async () => {
+    const target = await pairDevice('remote', 'Seen')
+    const { c: editor, snapshot } = await connected('editor')
+    const before = snapshot.devices.find((d) => d.id === target.device.id)
+    assert(before && !before.lastSeenAt && before.online === false, `unexpected record ${JSON.stringify(before)}`)
+    const { c: remote } = await connected('remote', target.cookie)
+    const online = await editor.next((m) => m.type === 'devices' && m.devices.find((d) => d.id === target.device.id)?.online)
+    const seen = online.devices.find((d) => d.id === target.device.id)
+    assert(seen.lastSeenAt && seen.lastAddress, 'hello did not record when and where')
+    remote.close()
+    await editor.next((m) => m.type === 'devices' && m.devices.find((d) => d.id === target.device.id)?.online === false)
+  })
+
+  await check('update-device renames a device and merges its settings, and the target is told', async () => {
+    const target = await pairDevice('remote', 'Rename me')
+    const { c: remote } = await connected('remote', target.cookie)
+    const { c: editor } = await connected('editor')
+    const id = target.device.id
+    editor.send({ type: 'update-device', id, name: 'Renamed', settings: { keepAwake: true, orientation: 'landscape' } })
+    const update = await remote.next((m) => m.type === 'device-update' && m.device.name === 'Renamed')
+    assert(update.device.id === id && update.device.settings.keepAwake === true, JSON.stringify(update.device))
+    await editor.next((m) => m.type === 'devices' && m.devices.find((d) => d.id === id)?.name === 'Renamed')
+    editor.send({ type: 'update-device', id, settings: { keepAwake: null } })
+    const cleared = await remote.next(
+      (m) =>
+        m.type === 'device-update' &&
+        m.device.name === 'Renamed' &&
+        m.device.settings.orientation === 'landscape' &&
+        !('keepAwake' in m.device.settings),
+    )
+    assert(cleared.device.id === id, 'wrong device')
+    editor.send({ type: 'update-device', id, settings: { orientation: 'sideways' } })
+    assert((await editor.next(isError)).error.code === 'invalid-message', 'a bad setting was accepted')
+  })
+
+  await check('revoke-device closes the target with revoked, and its credential is then not-paired', async () => {
+    const baked = '/macro-images/baked/00000000-0000-4000-8000-000000000000-abcd1234.webp'
+    const { c: editor } = await connected('editor')
+    for (const role of ['remote', 'editor', 'action-server']) {
+      let target
+      let live
+      if (role === 'action-server') {
+        const node = await startNode({ label: 'Revoke me' })
+        await node.c.next((m) => m.type === 'plugin-sync')
+        target = { device: { id: node.cred.deviceId }, hello: node.hello }
+        live = [node.c]
+      } else {
+        const paired = await pairDevice(role, 'Revoke me')
+        target = paired
+        // Two sockets on the same credential: both must go.
+        live = [(await connected(role, paired.cookie)).c, (await connected(role, paired.cookie)).c]
+        assert((await get(baked, { cookie: paired.cookie })).status !== 401, `${role} was refused before the revoke`)
+      }
+      editor.send({ type: 'revoke-device', id: target.device.id })
+      for (const s of live) {
+        const msg = await s.next(isError)
+        assert(msg.error.code === 'revoked', `${role}: expected revoked, got ${msg.error.code}`)
+        await s.waitClose()
+      }
+      await editor.next((m) => m.type === 'devices' && !m.devices.some((d) => d.id === target.device.id))
+      if (role === 'action-server') {
+        const c = await connect()
+        c.send(target.hello)
+        assert(errorCode(await c.next(isError)) === 'not-paired', 'a revoked action server was let back in')
+      } else {
+        const again = await tryHello(target.cookie, role)
+        assert(errorCode(again.first) === 'not-paired', `${role}: a revoked cookie got ${errorCode(again.first)}`)
+        assert((await session(target.cookie)).device === null, `${role}: the session still knows the device`)
+        assert((await get(baked, { cookie: target.cookie })).status === 401, `${role}: a revoked cookie still reads images`)
+        assert((await get('/editor', { cookie: target.cookie })).status === 302, `${role}: a revoked cookie still opens the editor`)
+      }
+      assert(!readDevicesFile().includes(target.device.id), `${role}: devices.json still holds the record`)
+    }
+  })
+
+  await check('an action server cannot send editor or state messages, quit included', async () => {
+    const { c } = await startNode({ label: 'Chatty' })
+    await c.next((m) => m.type === 'plugin-sync')
+    for (const msg of [{ type: 'upsert-macro', macro: makeMacro() }, { type: 'quit' }, { type: 'pair-heartbeat' }]) {
+      c.send(msg)
+      assert((await c.next(isError)).error.code === 'invalid-message', `${msg.type} from an action server was not refused`)
+    }
+    assert((await connected()).snapshot.type === 'snapshot', 'the master stopped answering')
+  })
+
+  /* remote limits */
+
+  await check('a remote cannot send state, plugin, device or pairing messages, or quit', async () => {
+    const victim = await pairDevice('remote', 'Victim')
+    const macro = makeMacro('Remote tried this')
+    const { c } = await connected('remote')
+    const refused = [
+      { type: 'upsert-macro', macro },
+      { type: 'delete-macro', screenId: 'x', position: { row: 0, column: 0 } },
+      { type: 'move-macro', screenId: 'x', from: { row: 0, column: 0 }, to: { row: 0, column: 1 } },
+      { type: 'resize-macro', screenId: 'x', position: { row: 0, column: 0 }, span: { rows: 1, columns: 2 } },
+      { type: 'upsert-screen', screen: makeScreen() },
+      { type: 'delete-screen', screenId: 'x' },
+      { type: 'update-settings', settings: { buttonHaptics: false } },
+      { type: 'update-plugin', pluginId: 'x', enabled: false },
+      { type: 'delete-plugin', pluginId: 'x' },
+      { type: 'install-plugin', requestId: 'r1', files: {} },
+      { type: 'plugin-secrets', pluginId: 'x', nodeId: 'all', values: {} },
+      { type: 'list-options', requestId: 'r2', actionId: 'x/y', field: 'f' },
+      { type: 'test-plugin', requestId: 'r3', pluginId: 'x' },
+      { type: 'update-device', id: ctx.editorDevice.id, name: 'Taken over' },
+      { type: 'revoke-device', id: victim.device.id },
+      { type: 'create-enrollment-token' },
+      { type: 'pair-heartbeat' },
+      { type: 'resume-pairing' },
+      { type: 'pair-decision', requestId: 'x', accept: true },
+      { type: 'quit' },
+    ]
+    for (const msg of refused) {
+      c.send(msg)
+      const reply = await c.next((m) => m.type === 'error' || m.type === 'action-result')
+      assert(reply.error?.code === 'forbidden', `${msg.type} from a remote got ${reply.error?.code ?? reply.type}`)
+    }
+    assert(!(await session()).pairingMode, 'a remote heartbeat turned pairing mode on')
+    const { snapshot } = await connected('editor')
+    assert(!snapshot.state.macros[macro.id], 'a remote created a macro')
+    assert(snapshot.devices.find((d) => d.id === ctx.editorDevice.id)?.name !== 'Taken over', 'a remote renamed the editor')
+    assert(snapshot.devices.some((d) => d.id === victim.device.id), 'a remote revoked a device')
+    assert((await tryHello(victim.cookie, 'remote')).first.type === 'snapshot', 'the victim lost its access')
+  })
+
+  await check('allowedScreenIds filters the snapshot and patches, and refuses other screens', async () => {
+    const { c: editor } = await connected('editor')
+    const s1 = makeScreen(1, 1)
+    const s2 = makeScreen(1, 1)
+    const m1 = { ...makeMacro('Allowed'), nodeId: 'missing-node', actionId: 'x/y' }
+    const m2 = { ...makeMacro('Blocked'), nodeId: 'missing-node', actionId: 'x/y' }
+    for (const [screen, macro] of [[s1, m1], [s2, m2]]) {
+      editor.send({ type: 'upsert-screen', screen })
+      await editor.next((m) => isPatch(m) && m.screens?.[screen.id])
+      editor.send({ type: 'upsert-macro', macro, placement: { screenId: screen.id, position: { row: 0, column: 0 } } })
+      await editor.next((m) => isPatch(m) && m.macros?.[macro.id])
+    }
+    const limited = await pairDevice('remote', 'Limited')
+    const setAllowed = async (allowedScreenIds) => {
+      editor.send({ type: 'update-device', id: limited.device.id, settings: { allowedScreenIds } })
+      await editor.next(
+        (m) =>
+          m.type === 'devices' &&
+          JSON.stringify(m.devices.find((d) => d.id === limited.device.id)?.settings.allowedScreenIds ?? null) ===
+            JSON.stringify(allowedScreenIds),
+      )
+    }
+    await setAllowed([s1.id])
+    const { c: remote, snapshot } = await connected('remote', limited.cookie)
+    assert(Object.keys(snapshot.state.screens).join() === s1.id, `screens: ${Object.keys(snapshot.state.screens)}`)
+    assert(Object.keys(snapshot.state.macros).join() === m1.id, `macros: ${Object.keys(snapshot.state.macros)}`)
+
+    // The edit to the blocked screen comes first, so seeing the allowed one proves the other had its chance.
+    editor.send({ type: 'upsert-macro', macro: { ...m2, name: 'Blocked, renamed' } })
+    editor.send({
+      type: 'upsert-screen',
+      screen: { ...s2, name: 'Blocked screen, renamed', macroRows: [{ macrosIds: [m2.id] }] },
+    })
+    editor.send({ type: 'upsert-macro', macro: { ...m1, name: 'Allowed, renamed' } })
+    const allowed = await remote.next((m) => isPatch(m) && m.macros?.[m1.id])
+    assert(allowed.macros[m1.id].name === 'Allowed, renamed', 'the allowed edit did not arrive')
+    const seen = [allowed, ...(await remote.quiet(200))].filter(isPatch)
+    for (const patch of seen) {
+      assert(!(s2.id in (patch.screens ?? {})) && !(m2.id in (patch.macros ?? {})), 'a patch for a blocked screen reached the remote')
+    }
+    // `next` leaves the messages it skipped in the buffer, so the blocked edits' patches, sent first, are in `seen` too.
+    const empty = seen.filter((p) => !Object.keys(p.screens ?? {}).length && !Object.keys(p.macros ?? {}).length)
+    assert(empty.length === 0, `the remote got ${empty.length} empty patch(es) for edits it cannot see`)
+
+    remote.send({ type: 'view-screen', screenId: s2.id })
+    assert((await remote.next(isError)).error.code === 'forbidden', 'view-screen outside the allowed set was accepted')
+    remote.send({ type: 'macro-trigger', requestId: 'blocked', macroId: m2.id })
+    const blocked = await remote.next((m) => isError(m) && m.requestId === 'blocked')
+    assert(blocked.error.code === 'forbidden', `macro-trigger outside the allowed set got ${blocked.error.code}`)
+    remote.send({ type: 'view-screen', screenId: s1.id })
+    remote.send({ type: 'macro-trigger', requestId: 'allowed', macroId: m1.id })
+    const ran = await remote.next((m) => m.type === 'action-result' && m.requestId === 'allowed')
+    assert(ran.error?.code === 'node-offline', `an allowed trigger got ${ran.error?.code}`)
+
+    await setAllowed([s2.id])
+    const swapped = await remote.next((m) => m.type === 'snapshot' && Object.keys(m.state.screens).join() === s2.id)
+    assert(swapped.state.macros[m2.id] && !swapped.state.macros[m1.id], 'the new snapshot has the wrong macros')
+    await setAllowed(null)
+    const open = await remote.next((m) => m.type === 'snapshot' && s1.id in m.state.screens && s2.id in m.state.screens)
+    assert(open.device.settings.allowedScreenIds === undefined, 'clearing the setting left it behind')
+  })
+
+  await check('action-state readings are filtered by allowedScreenIds', async () => {
+    const actionId = uid('harnessToggle')
+    const stateNodeId = uid('node')
+    const { c: node } = await startNode({
+      nodeId: stateNodeId,
+      label: 'Harness filter node',
+      catalog: {
+        groups: [{ id: 'g', label: 'G', actions: [{ actionId, label: 'T', actionFields: [], states: [{ kind: 'toggle' }] }] }],
+      },
+    })
+    const { c: editor } = await connected('editor')
+    const s1 = makeScreen(1, 1)
+    const s2 = makeScreen(1, 1)
+    const m1 = { ...makeMacro('Visible toggle'), actionId, nodeId: stateNodeId, parameters: { which: 1 } }
+    const m2 = { ...makeMacro('Hidden toggle'), actionId, nodeId: stateNodeId, parameters: { which: 2 } }
+    for (const [screen, macro] of [[s1, m1], [s2, m2]]) {
+      editor.send({ type: 'upsert-screen', screen })
+      await editor.next((m) => isPatch(m) && m.screens?.[screen.id])
+      editor.send({ type: 'upsert-macro', macro, placement: { screenId: screen.id, position: { row: 0, column: 0 } } })
+      await editor.next((m) => isPatch(m) && m.macros?.[macro.id])
+    }
+    const limited = await pairDevice('remote', 'Filtered')
+    editor.send({ type: 'update-device', id: limited.device.id, settings: { allowedScreenIds: [s1.id] } })
+    await editor.next(
+      (m) => m.type === 'devices' && m.devices.find((d) => d.id === limited.device.id)?.settings.allowedScreenIds?.[0] === s1.id,
+    )
+
+    const { c: open } = await connected('remote')
+    open.send({ type: 'view-screen', screenId: s2.id })
+    const { c: restricted } = await connected('remote', limited.cookie)
+    restricted.send({ type: 'view-screen', screenId: s1.id })
+    const watch = await node.next((m) => m.type === 'watch-actions' && m.actions.length >= 2)
+    const keyOf = (which) => watch.actions.find((a) => a.parameters?.which === which)?.key
+    const visibleKey = keyOf(1)
+    const hiddenKey = keyOf(2)
+    assert(visibleKey && hiddenKey, `expected both macros watched, got ${JSON.stringify(watch.actions)}`)
+
+    node.send({
+      type: 'action-state',
+      states: [
+        { key: hiddenKey, nodeId: stateNodeId, value: true, updatedAt: Date.now() },
+        { key: visibleKey, nodeId: stateNodeId, value: true, updatedAt: Date.now() },
+      ],
+    })
+    const heard = await restricted.next((m) => m.type === 'action-state')
+    assert(
+      heard.states.length === 1 && heard.states[0].key === visibleKey,
+      `the limited remote heard ${JSON.stringify(heard.states.map((e) => e.key))}`,
+    )
+    const unfiltered = await open.next((m) => m.type === 'action-state')
+    assert(unfiltered.states.length === 2, 'an unrestricted remote should hear every reading')
+
+    const { snapshot: late } = await connected('remote', limited.cookie)
+    assert(late.actionState?.[visibleKey], 'the limited snapshot lost the visible reading')
+    assert(!late.actionState?.[hiddenKey], 'the limited snapshot carries a reading from a hidden screen')
+    node.close()
+  })
+
+  /* editors manage plugins */
+
+  await check('any paired editor can install, configure, send secrets to and delete plugins', async () => {
+    const paired = await pairDevice('editor', 'Second editor')
+    const { c } = await connected('editor', paired.cookie)
+    const id = uid('editor-plugin')
+    const encode = (value) => Buffer.from(value).toString('base64')
+    const files = {
+      'package.json': encode(
+        JSON.stringify({
+          name: id,
+          version: '1.0.0',
+          macrotouch: { id, label: 'Editor plugin', apiVersion: 1, settings: [{ key: 'token', label: 'Token', type: 'string', secret: true }] },
+        }),
+      ),
+      'server.mjs': encode('export default {}'),
+    }
+    c.send({ type: 'install-plugin', requestId: id, files })
+    const result = await c.next((m) => m.type === 'action-result' && m.requestId === id)
+    assert(result.ok, `a paired editor could not install: ${JSON.stringify(result.error)}`)
+    c.send({ type: 'update-plugin', pluginId: id, settings: { host: 'example' } })
+    await c.next((m) => isPatch(m) && m.plugins?.[id]?.settings.host === 'example')
+    const node = await startNode({ label: 'Secrets node' })
+    await node.c.next((m) => m.type === 'plugin-sync')
+    c.send({ type: 'plugin-secrets', pluginId: id, nodeId: 'all', values: { token: 'shh' } })
+    const secrets = await node.c.next((m) => m.type === 'plugin-secrets')
+    assert(secrets.values.token === 'shh', 'the secret did not reach the action server')
+    c.send({ type: 'delete-plugin', pluginId: id })
+    await c.next((m) => isPatch(m) && m.plugins?.[id] === null)
+  })
+
+  /* http */
+
+  const staticReady = !!STATIC_DIR && fs.existsSync(path.join(STATIC_DIR, 'index.html'))
+  const probe = staticReady
+    ? (() => {
+        const dir = path.join(STATIC_DIR, '_nuxt')
+        const name = fs.existsSync(dir) ? fs.readdirSync(dir).find((f) => f.endsWith('.js')) : undefined
+        return name ? `/_nuxt/${name}` : null
+      })()
+    : null
+
+  await check('/api/health is public and /api/session reports the right state to each kind of client', async () => {
+    const health = await get('/api/health')
+    assert(health.status === 200 && (await health.json()).ok === true, 'health is not public')
+    const bare = await session()
+    assert(bare.claimed === true && bare.claimOpen === false && bare.device === null, JSON.stringify(bare))
+    assert(typeof bare.pairingMode === 'boolean', 'no pairingMode')
+    const asEditor = await session(cookies.editor)
+    assert(asEditor.device?.id === ctx.editorDevice.id && asEditor.device.role === 'editor', JSON.stringify(asEditor))
+    assert(!('secretHash' in asEditor.device), 'the session leaked a secret hash')
+    const asRemote = await session(cookies.remote)
+    assert(asRemote.device?.id === ctx.remoteDevice.id && asRemote.device.role === 'remote', JSON.stringify(asRemote))
+    assert((await session('mt_device=not-a-real-secret')).device === null, 'a made-up cookie has a device')
+    assert((await get('/api/session')).headers.get('access-control-allow-origin') === null, 'the session endpoint has CORS')
+  })
+
+  await check('the cookie is HttpOnly, SameSite=Lax and long-lived, set again on page loads, and Secure only behind https', async () => {
+    const set = ctx.firstSetCookie
+    assert(set.startsWith(`${cookies.editor};`), `unexpected cookie ${set}`)
+    for (const part of ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=34560000']) {
+      assert(set.split('; ').includes(part), `the cookie lacks ${part}: ${set}`)
+    }
+    assert(!/Secure/i.test(set), 'a plain http cookie is marked Secure')
+    const reset = (await get('/editor', { cookie: cookies.editor })).headers.getSetCookie()[0]
+    assert(reset?.startsWith(`${cookies.editor};`) && /Max-Age=34560000/.test(reset), `a page load did not refresh the cookie: ${reset}`)
+    const secure = (await get('/editor', { cookie: cookies.editor, headers: { 'x-forwarded-proto': 'https' } })).headers.getSetCookie()[0]
+    assert(/; Secure/.test(secure ?? ''), `behind https the cookie is not Secure: ${secure}`)
+    const none = await get('/editor', { headers: { 'x-forwarded-proto': 'https' } })
+    assert(none.status === 302 && none.headers.getSetCookie().length === 0, 'x-forwarded-proto granted or set something')
+  })
+
+  await check('/ sends an editor to /editor and a remote to /remote, and everyone else to the app shell', async () => {
+    const editor = await get('/', { cookie: cookies.editor })
+    assert(editor.status === 302 && editor.headers.get('location') === '/editor', `editor: ${editor.status} ${editor.headers.get('location')}`)
+    const remote = await get('/', { cookie: cookies.remote })
+    assert(remote.status === 302 && remote.headers.get('location') === '/remote', `remote: ${remote.status} ${remote.headers.get('location')}`)
+    const bare = await get('/')
+    assert(bare.status !== 302 && bare.status !== 401, `a bare / returned ${bare.status}`)
+    if (staticReady) assert(bare.status === 200, `a bare / returned ${bare.status}, not the app shell`)
+  })
+
+  await check('/editor needs an editor, /remote needs a remote or an editor, and /pair is open', async () => {
+    for (const route of ['/editor', '/editor/settings', '/editor/devices']) {
+      for (const [who, cookie] of [['no cookie', undefined], ['a remote', cookies.remote]]) {
+        const res = await get(route, { cookie })
+        assert(res.status === 302 && res.headers.get('location') === '/', `${route} with ${who}: ${res.status} ${res.headers.get('location')}`)
+      }
+      const ok = await get(route, { cookie: cookies.editor })
+      assert(ok.status !== 302 && ok.status !== 401, `${route} with an editor: ${ok.status}`)
+      if (staticReady) assert(ok.status === 200, `${route} with an editor: ${ok.status}`)
+    }
+    const bare = await get('/remote')
+    assert(bare.status === 302 && bare.headers.get('location') === '/', `/remote with no cookie: ${bare.status}`)
+    for (const [who, cookie] of [['a remote', cookies.remote], ['an editor', cookies.editor]]) {
+      const res = await get('/remote', { cookie })
+      assert(res.status !== 302 && res.status !== 401, `/remote with ${who}: ${res.status}`)
+      if (staticReady) assert(res.status === 200, `/remote with ${who}: ${res.status}`)
+    }
+    const pair = await get('/pair')
+    assert(pair.status !== 302 && pair.status !== 401, `/pair with no cookie: ${pair.status}`)
+  })
+
+  await check('old and unknown routes are sent to /, whoever asks', async () => {
+    for (const route of ['/home', '/screen', '/settings', '/connect', '/nope', '/editor-x']) {
+      for (const cookie of [undefined, cookies.remote, cookies.editor]) {
+        const res = await get(route, { cookie })
+        assert(res.status === 302 && res.headers.get('location') === '/', `${route}: ${res.status} ${res.headers.get('location')}`)
+      }
+    }
+  })
+
+  await check('/api/ip is for editors only, with no CORS', async () => {
+    assert((await get('/api/ip')).status === 401, 'a bare /api/ip was served')
+    assert((await get('/api/ip', { cookie: cookies.remote })).status === 401, 'a remote was served /api/ip')
+    const res = await get('/api/ip', { cookie: cookies.editor })
+    assert(res.status === 200 && Array.isArray(await res.json()), `an editor got ${res.status}`)
+    assert(res.headers.get('access-control-allow-origin') === null, '/api/ip has CORS')
+  })
+
+  await check('a forwarded address, ?token= and x-pairing-token grant nothing', async () => {
+    const headers = { 'x-forwarded-for': '127.0.0.1', 'x-pairing-token': 'letmein' }
+    assert((await get('/api/ip?token=letmein', { headers })).status === 401, '/api/ip let a forwarded client in')
+    const page = await get('/editor?token=letmein', { headers })
+    assert(page.status === 302 && page.headers.get('location') === '/', `/editor let a forwarded client in: ${page.status}`)
+    const image = await get('/macro-images/baked/x-abcd1234.webp?token=letmein', { headers })
+    assert(image.status === 401, `images let a forwarded client in: ${image.status}`)
+  })
+
+  await check('baked images need a remote or editor, originals and uploads an editor; other /api paths need a device', async () => {
+    const baked = '/macro-images/baked/00000000-0000-4000-8000-000000000000-abcd1234.webp'
+    const original = '/macro-images/originals/00000000-0000-4000-8000-000000000000'
+    assert((await get(baked)).status === 401, 'a bare baked image was served')
+    for (const cookie of [cookies.remote, cookies.editor]) {
+      assert((await get(baked, { cookie })).status === 404, 'a paired browser was refused a baked image')
+    }
+    assert((await get(original)).status === 401, 'a bare original was served')
+    assert((await get(original, { cookie: cookies.remote })).status === 401, 'a remote was served an original')
+    assert((await get(original, { cookie: cookies.editor })).status === 404, 'an editor was refused an original')
+    for (const cookie of [undefined, cookies.remote]) {
+      const upload = await get('/api/macro-image', { cookie, method: 'POST', headers: { 'content-type': 'image/png' }, body: Buffer.alloc(8) })
+      assert(upload.status === 401, `an upload without an editor returned ${upload.status}`)
+    }
+    assert((await get('/api/nothing-here')).status === 401, 'a bare unknown /api path did not need a device')
+    assert((await get('/api/nothing-here', { cookie: cookies.editor })).status === 404, 'an unknown /api path is not a 404')
+  })
+
+  await check('POST /api/pair/complete refuses a foreign Origin and a malformed body', async () => {
+    const forbidden = await completeTicket('x', { headers: { origin: 'http://evil.example' } })
+    assert(forbidden.status === 403, `a foreign Origin returned ${forbidden.status}`)
+    const bad = await fetch(`${HTTP_URL}/api/pair/complete`, { method: 'POST', body: 'not json' })
+    assert(bad.status === 400, `a malformed body returned ${bad.status}`)
+  })
+
+  if (!probe) {
+    skip('built assets are open to everyone', 'set MACROTOUCH_STATIC_DIR to a directory with an index.html and a _nuxt/*.js (--spawn does)')
+  } else {
+    await check('built assets are open to everyone', async () => {
+      const res = await get(probe)
+      assert(res.status === 200, `${probe} returned ${res.status} to a client with no cookie`)
+    })
+  }
+
+  /* cli */
+
+  await check('cli devices list shows the master\'s devices, without secrets', async () => {
+    const out = await cli(['devices', 'list'])
+    assert(out.code === 0, `exit ${out.code}: ${out.stderr}`)
+    const list = JSON.parse(out.stdout)
+    for (const id of [ctx.editorDevice.id, ctx.remoteDevice.id]) assert(list.some((d) => d.id === id), `${id} is not listed`)
+    assert(!out.stdout.includes('secretHash'), 'the CLI printed a secret hash')
+  })
+
+  await check('cli enroll-token mints a one-time token that enrolls an action server under its label', async () => {
+    const out = await cli(['enroll-token', 'Cli node'])
+    assert(out.code === 0, `exit ${out.code}: ${out.stderr}`)
+    const { token, expiresAt } = JSON.parse(out.stdout)
+    assert(token && expiresAt > Date.now(), `bad token ${out.stdout}`)
+    const answer = await enroll(token, uid('node'), 'Ignored label')
+    assert(answer.type === 'enrolled', `the CLI token answered ${errorCode(answer)}`)
+    assert(errorCode(await enroll(token, uid('node'))) === 'pair-failed', 'the CLI token worked twice')
+    const list = JSON.parse((await cli(['devices', 'list'])).stdout)
+    assert(list.find((d) => d.id === answer.deviceId)?.name === 'Cli node', 'the token label was not the device name')
+  })
+
+  await check('cli devices revoke removes a device and its sockets, and refuses an unknown id', async () => {
+    const target = await pairDevice('remote', 'Cli revoke')
+    const { c } = await connected('remote', target.cookie)
+    const out = await cli(['devices', 'revoke', target.device.id])
+    assert(out.code === 0 && /revoked/i.test(out.stdout), `exit ${out.code}: ${out.stdout} ${out.stderr}`)
+    assert((await c.next(isError)).error.code === 'revoked', 'the socket was not told it was revoked')
+    await c.waitClose()
+    assert(errorCode((await tryHello(target.cookie, 'remote')).first) === 'not-paired', 'the revoked cookie still works')
+    const unknown = await cli(['devices', 'revoke', 'no-such-device'])
+    assert(unknown.code === 1 && /not found/i.test(unknown.stderr), `unknown id: exit ${unknown.code} ${unknown.stderr}`)
+  })
+
+  await check('cli reports when no master runs on that data directory', async () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-cli-empty-'))
+    try {
+      const out = await cli(['devices', 'list'], empty)
+      assert(out.code === 1 && /No master is running/.test(out.stderr), `exit ${out.code}: ${out.stderr}`)
+    } finally {
+      fs.rmSync(empty, { recursive: true, force: true })
+    }
+  })
+
+  if (process.platform === 'win32') {
+    skip('the control socket and the device file are private', 'file modes do not apply on Windows')
+  } else {
+    await check('the control socket and the device file are private, and the device file holds no secret', async () => {
+      for (const file of [path.join(DATA_DIR, 'control.sock'), DEVICES_FILE]) {
+        assert((fs.statSync(file).mode & 0o777) === 0o600, `${file} is not mode 0600`)
+      }
+      const raw = readDevicesFile()
+      for (const cookie of [cookies.editor, cookies.remote]) assert(!raw.includes(secretOf(cookie)), 'devices.json holds a secret')
+    })
+  }
+
+  // Last, because it reopens the claim.
+  await check('cli setup-code reset reopens the claim, and the new code claims a new editor', async () => {
+    const out = await cli(['setup-code', 'reset'])
+    assert(out.code === 0, `exit ${out.code}: ${out.stderr}`)
+    const code = out.stdout.trim()
+    assert(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/.test(code), `bad code "${code}"`)
+    assert(readSetupCode() === code, 'bootstrap.json does not hold the new code')
+    const open = await session()
+    assert(open.claimed === true && open.claimOpen === true, `session after reset: ${JSON.stringify(open)}`)
+    assert((await tryHello(cookies.editor, 'editor')).first.type === 'snapshot', 'the reset logged the old editor out')
+    const c = await connect()
+    c.send({ type: 'claim', code })
+    const claimed = await c.next((m) => m.type === 'claimed' || isError(m))
+    assert(claimed.type === 'claimed', `the new code answered ${errorCode(claimed)}`)
+    const done = await completeTicket(claimed.ticket)
+    assert(done.status === 200 && done.device.role === 'editor' && done.device.id !== ctx.editorDevice.id, 'no new editor')
+    assert(!fs.existsSync(BOOTSTRAP_FILE) && (await session()).claimOpen === false, 'the claim did not close again')
+  })
 
   await imageChecks()
 
@@ -1348,12 +2425,7 @@ async function main() {
   // This must look at `firstSnapshot`, not at the file. By the time the file
   // is written, `update-settings` above has already created the key — which
   // would mask exactly the regression this check exists to catch.
-  if (!DATA_DIR) {
-    skip(
-      'the master seeds settings with no client input (ST-02)',
-      'set MACROTOUCH_DATA_DIR to the directory the server under test is using',
-    )
-  } else if (!startedFresh) {
+  if (!startedFresh) {
     skip(
       'the master seeds settings with no client input (ST-02)',
       `${STATE_FILE} already existed; delete the data dir and re-run to cover this`,
@@ -1368,14 +2440,6 @@ async function main() {
       assert(typeof s.swipeToChangeScreens === 'boolean', 'swipeToChangeScreens missing from seeded settings')
       assert(typeof s.buttonHaptics === 'boolean', 'buttonHaptics missing from seeded settings')
     })
-  }
-
-  if (!DATA_DIR) {
-    skip(
-      'state.json is written, pretty-printed, with all three keys',
-      'set MACROTOUCH_DATA_DIR to the directory the server under test is using',
-    )
-    return report()
   }
 
   await check('state.json is written, pretty-printed, with all three keys', async () => {
@@ -1426,6 +2490,10 @@ async function freePort() {
 async function imageChecks() {
   section('Custom macro images')
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-images-'))
+  // Like the gateway fixture, this one has no pairing flow to go through.
+  const seeded = seedDevices(dir, { editor: { role: 'editor' }, remote: { role: 'remote' } })
+  const editorCookie = seeded.editor.cookie
+  const remoteCookie = seeded.remote.cookie
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
   const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mt-images-static-'))
@@ -1453,25 +2521,28 @@ async function imageChecks() {
         reject(new Error('image fixture exited'))
       })
     })
-    const token = JSON.parse(fs.readFileSync(path.join(dir, 'pairing.json'), 'utf-8')).token
-    const lan = Object.values(os.networkInterfaces())
-      .flat()
-      .find((i) => i && i.family === 'IPv4' && !i.internal)
-    const remote = lan ? `http://${lan.address}:${port}` : null
-
-    const upload = (body, type, root = base, query = '') =>
-      fetch(`${root}/api/macro-image${query}`, { method: 'POST', headers: { 'content-type': type }, body })
-    const bake = (id, span, crop, root = base, query = '') =>
-      fetch(`${root}/api/macro-image/${id}/bake${query}`, {
+    /** A request as `cookie` (an editor unless said otherwise), or with none when `cookie` is null. */
+    const fx = (url, { cookie = editorCookie, ...init } = {}) =>
+      fetch(url, { ...init, headers: { ...(init.headers ?? {}), ...(cookie ? { cookie } : {}) } })
+    const upload = (body, type, options = {}) =>
+      fx(`${base}/api/macro-image`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        body,
+        ...options,
+        headers: { 'content-type': type, ...(options.headers ?? {}) },
+      })
+    const bake = (id, span, crop, options = {}) =>
+      fx(`${base}/api/macro-image/${id}/bake`, {
+        method: 'POST',
         body: JSON.stringify({ span, crop }),
+        ...options,
+        headers: { 'content-type': 'application/json', ...(options.headers ?? {}) },
       })
     const ok = async (res) => {
       assert(res.status === 200, `expected 200, got ${res.status} ${await res.clone().text()}`)
       return res.json()
     }
-    const bakedUrl = (id, b, root = base) => `${root}/macro-images/baked/${id}-${b.rev}.${b.ext}`
+    const bakedUrl = (id, b) => `${base}/macro-images/baked/${id}-${b.rev}.${b.ext}`
     const centre = { x: 0.5, y: 0.5, zoom: 1 }
 
     // A gradient, so that a different crop is a different picture. Half transparent, to check alpha survives.
@@ -1536,7 +2607,7 @@ async function imageChecks() {
       const big = Buffer.alloc(10 * 1024 * 1024 + 1)
       png.copy(big)
       const res = await rawRequest(base, 'POST', '/api/macro-image', {
-        headers: { 'content-type': 'image/png', 'content-length': String(big.length) },
+        headers: { 'content-type': 'image/png', 'content-length': String(big.length), cookie: editorCookie },
         body: big,
       }).catch((err) => ({ status: 0, error: err }))
       assert(res.status === 413, `expected 413, got ${res.status} ${res.error?.message ?? ''}`)
@@ -1574,7 +2645,7 @@ async function imageChecks() {
     await check('a baked SVG stays a vector, cropped by viewBox, with safe headers', async () => {
       const b = await ok(await bake(svgInfo.id, { rows: 1, columns: 1 }, { x: 0.5, y: 0.5, zoom: 2 }))
       assert(b.ext === 'svg', `expected svg, got ${b.ext}`)
-      const res = await fetch(bakedUrl(svgInfo.id, b))
+      const res = await fx(bakedUrl(svgInfo.id, b))
       const text = await res.text()
       assert(res.status === 200 && res.headers.get('content-type') === 'image/svg+xml', 'wrong response')
       assert(/viewBox="37\.5 12\.5 25 25"/.test(text), `unexpected viewBox: ${text}`)
@@ -1585,21 +2656,21 @@ async function imageChecks() {
     })
 
     let b11
-    await check('a raster bakes to WebP with immutable caching, CORS and nosniff', async () => {
+    await check('a raster bakes to WebP with immutable caching and nosniff, and no CORS', async () => {
       b11 = await ok(await bake(pngInfo.id, { rows: 1, columns: 1 }, centre))
       assert(b11.ext === 'webp' && /^[0-9a-f]{8,64}$/.test(b11.rev), JSON.stringify(b11))
-      const res = await fetch(bakedUrl(pngInfo.id, b11))
+      const res = await fx(bakedUrl(pngInfo.id, b11))
       const bytes = Buffer.from(await res.arrayBuffer())
       assert(res.status === 200 && res.headers.get('content-type') === 'image/webp', 'wrong type')
       assert(
         res.headers.get('cache-control') === 'public, max-age=31536000, immutable',
         res.headers.get('cache-control'),
       )
-      assert(res.headers.get('access-control-allow-origin') === '*', 'no CORS')
+      assert(res.headers.get('access-control-allow-origin') === null, 'a baked image is served to any origin')
       assert(res.headers.get('x-content-type-options') === 'nosniff', 'no nosniff')
       const meta = await sharp(bytes).metadata()
       assert(meta.format === 'webp' && meta.hasAlpha, 'not a WebP with alpha')
-      const head = await fetch(bakedUrl(pngInfo.id, b11), { method: 'HEAD' })
+      const head = await fx(bakedUrl(pngInfo.id, b11), { method: 'HEAD' })
       assert(head.status === 200 && (await head.text()) === '', 'HEAD should answer with no body')
     })
 
@@ -1611,7 +2682,7 @@ async function imageChecks() {
         { rows: 3, columns: 3 },
       ]) {
         const b = await ok(await bake(pngInfo.id, span, { x: 0.3, y: 0.7, zoom: 1.5 }))
-        const meta = await sharp(Buffer.from(await (await fetch(bakedUrl(pngInfo.id, b))).arrayBuffer())).metadata()
+        const meta = await sharp(Buffer.from(await (await fx(bakedUrl(pngInfo.id, b))).arrayBuffer())).metadata()
         assert(
           meta.width * span.rows === meta.height * span.columns,
           `${span.rows}x${span.columns} baked to ${meta.width}x${meta.height}`,
@@ -1655,7 +2726,7 @@ async function imageChecks() {
       )
       const b = await ok(await bake(info.id, { rows: 1, columns: 2 }, centre))
       assert(b.ext === 'webp', 'animated GIF should bake to WebP')
-      const bytes = Buffer.from(await (await fetch(bakedUrl(info.id, b))).arrayBuffer())
+      const bytes = Buffer.from(await (await fx(bakedUrl(info.id, b))).arrayBuffer())
       const meta = await sharp(bytes, { animated: true }).metadata()
       assert(meta.pages === frames, `expected ${frames} frames, got ${meta.pages}`)
       assert(meta.width === meta.pageHeight * 2, `frame is ${meta.width}x${meta.pageHeight}, not 2:1`)
@@ -1676,107 +2747,93 @@ async function imageChecks() {
     })
 
     await check('originals are served to the editor with safe headers', async () => {
-      const res = await fetch(`${base}${'/macro-images/originals/' + svgInfo.id}`)
+      const res = await fx(`${base}${'/macro-images/originals/' + svgInfo.id}`)
       assert(res.status === 200 && res.headers.get('content-type') === 'image/svg+xml', `got ${res.status}`)
       assert(res.headers.get('x-content-type-options') === 'nosniff', 'no nosniff')
       assert(res.headers.get('content-security-policy')?.includes('sandbox'), 'no CSP')
-      assert(res.headers.get('access-control-allow-origin') === '*', 'no CORS')
-      const png2 = await fetch(`${base}/macro-images/originals/${pngInfo.id}`)
+      assert(res.headers.get('access-control-allow-origin') === null, 'an original is served to any origin')
+      const png2 = await fx(`${base}/macro-images/originals/${pngInfo.id}`)
       assert(png2.headers.get('content-type') === 'image/png', 'wrong type for png original')
     })
 
-    await check('the editor routes answer a cross-origin preflight', async () => {
-      const res = await fetch(`${base}/api/macro-image`, {
+    await check('a preflight from another origin gets no CORS headers and no way in', async () => {
+      const res = await fx(`${base}/api/macro-image`, {
         method: 'OPTIONS',
         headers: {
           origin: 'http://localhost:4323',
           'access-control-request-method': 'POST',
-          'access-control-request-headers': 'content-type,x-pairing-token',
+          'access-control-request-headers': 'content-type',
         },
       })
-      assert(res.status === 204, `expected 204, got ${res.status}`)
-      const allowed = res.headers.get('access-control-allow-headers') ?? ''
-      assert(/content-type/i.test(allowed) && /x-pairing-token/i.test(allowed), `headers not allowed: ${allowed}`)
-      assert(res.headers.get('access-control-allow-origin') === '*', 'no allow-origin')
-      assert(/POST/.test(res.headers.get('access-control-allow-methods') ?? ''), 'POST not allowed')
+      assert(res.status === 403 || res.status === 401, `expected a refusal, got ${res.status}`)
+      for (const header of ['access-control-allow-origin', 'access-control-allow-headers', 'access-control-allow-methods']) {
+        assert(res.headers.get(header) === null, `the preflight answered with ${header}`)
+      }
     })
 
-    await check('a web page from another site cannot use the loopback exemption', async () => {
-      const res = await fetch(`${base}/api/macro-image`, {
-        method: 'POST',
-        headers: { 'content-type': 'image/png', origin: 'https://evil.example' },
-        body: png,
-      })
-      assert(res.status === 401, `expected 401, got ${res.status}`)
-      const withToken = await fetch(`${base}/api/macro-image`, {
-        method: 'POST',
-        headers: { 'content-type': 'image/png', origin: 'https://evil.example', 'x-pairing-token': token },
-        body: png,
-      })
-      assert(withToken.status === 200, 'a token should still work')
+    await check('a page from another site cannot upload even with the cookie; the same hostname on another port can', async () => {
+      const foreign = await upload(png, 'image/png', { headers: { origin: 'https://evil.example' } })
+      assert(foreign.status === 403, `expected 403, got ${foreign.status}`)
+      const sameHost = await upload(png, 'image/png', { headers: { origin: 'http://127.0.0.1:9' } })
+      assert(sameHost.status === 200, `a matching hostname got ${sameHost.status}`)
+      const bareForeign = await upload(png, 'image/png', { cookie: null, headers: { origin: 'https://evil.example' } })
+      assert(bareForeign.status !== 200, 'a foreign page with no cookie uploaded')
     })
 
     await check('path traversal and malformed names never reach the file system', async () => {
       const paths = [
-        '/macro-images/baked/../../pairing.json',
-        '/macro-images/baked/..%2f..%2fpairing.json',
+        '/macro-images/baked/../../devices.json',
+        '/macro-images/baked/..%2f..%2fdevices.json',
         '/macro-images/baked/%2e%2e/%2e%2e/state.json',
-        `/macro-images/baked/${pngInfo.id}-${b11.rev}.webp/../../../pairing.json`,
+        `/macro-images/baked/${pngInfo.id}-${b11.rev}.webp/../../../devices.json`,
         `/macro-images/baked/${pngInfo.id}-${b11.rev}.png`,
         `/macro-images/baked/${pngInfo.id}.webp`,
         '/macro-images/baked/',
         '/macro-images/originals/..%2fbaked',
-        '/macro-images/originals/../../pairing.json',
+        '/macro-images/originals/../../devices.json',
+        '/macro-images/originals/..%2f..%2fdevices.json',
+        '/macro-images/originals/../../bootstrap.json',
         `/macro-images/originals/${pngInfo.id}.png`,
         '/macro-images/originals/',
         '/macro-images/nothing',
         '/macro-images/',
       ]
       for (const p of paths) {
-        const res = await rawRequest(base, 'GET', p)
+        // As an editor, so the request gets past the gate to the file lookup the check is about.
+        const res = await rawRequest(base, 'GET', p, { headers: { cookie: editorCookie } })
         assert([400, 403, 404].includes(res.status), `${p} -> ${res.status}`)
-        assert(!res.body.toString().includes(token), `${p} leaked the token`)
+        assert(!res.body.toString().includes(secretOf(editorCookie)), `${p} leaked a secret`)
+        assert(!res.body.toString().includes('secretHash'), `${p} leaked the device file`)
       }
       const res = await rawRequest(base, 'POST', '/api/macro-image/..%2f..%2fx/bake', {
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', cookie: editorCookie },
         body: '{}',
       })
       assert(res.status === 404, `bake with a traversal id -> ${res.status}`)
     })
 
-    if (!remote) {
-      skip('devices other than this computer need the token', 'no non-loopback IPv4 address on this machine')
-    } else {
-      await check('another device without the token cannot upload, bake or read originals', async () => {
-        assert((await upload(png, 'image/png', remote)).status === 401, 'upload allowed')
-        assert((await bake(pngInfo.id, { rows: 1, columns: 1 }, centre, remote)).status === 401, 'bake allowed')
-        assert((await fetch(`${remote}/macro-images/originals/${pngInfo.id}`)).status === 401, 'original served')
-        assert(
-          (await fetch(`${remote}/macro-images/originals/${pngInfo.id}?token=wrong`)).status === 401,
-          'wrong token accepted',
-        )
-      })
+    await check('with no cookie, nothing is served and nothing may be uploaded, baked or read', async () => {
+      assert((await upload(png, 'image/png', { cookie: null })).status === 401, 'upload allowed')
+      assert((await bake(pngInfo.id, { rows: 1, columns: 1 }, centre, { cookie: null })).status === 401, 'bake allowed')
+      assert((await fx(`${base}/macro-images/originals/${pngInfo.id}`, { cookie: null })).status === 401, 'original served')
+      assert((await fx(bakedUrl(pngInfo.id, b11), { cookie: null })).status === 401, 'baked image served')
+      // Nothing a client can claim about itself gets it in.
+      const claims = { 'x-forwarded-for': '127.0.0.1', 'x-pairing-token': 'letmein' }
+      assert((await upload(png, 'image/png', { cookie: null, headers: claims })).status === 401, 'forwarded address let in')
+      assert(
+        (await fx(`${base}/macro-images/originals/${pngInfo.id}?token=letmein`, { cookie: null, headers: claims })).status === 401,
+        'a token was accepted',
+      )
+      assert((await upload(png, 'image/png', { cookie: 'mt_device=not-a-real-secret' })).status === 401, 'a made-up cookie was accepted')
+    })
 
-      await check('another device with the token can, by query or header', async () => {
-        const viaQuery = await ok(await upload(png, 'image/png', remote, `?token=${token}`))
-        assert(viaQuery.ext === 'png', 'upload by query token failed')
-        const res = await fetch(`${remote}/api/macro-image/${viaQuery.id}/bake`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-pairing-token': token },
-          body: JSON.stringify({ span: { rows: 1, columns: 1 }, crop: centre }),
-        })
-        assert((await ok(res)).ext === 'webp', 'bake by header token failed')
-        const original = await fetch(`${remote}/macro-images/originals/${viaQuery.id}`, {
-          headers: { 'x-pairing-token': token },
-        })
-        assert(original.status === 200, `original with token: ${original.status}`)
-      })
-
-      await check('baked images are open to every device', async () => {
-        const res = await fetch(bakedUrl(pngInfo.id, b11, remote))
-        assert(res.status === 200, `expected 200, got ${res.status}`)
-      })
-    }
+    await check('a remote can read baked images but not originals, upload or bake', async () => {
+      const baked = await fx(bakedUrl(pngInfo.id, b11), { cookie: remoteCookie })
+      assert(baked.status === 200, `a remote reading a baked image got ${baked.status}`)
+      assert((await fx(`${base}/macro-images/originals/${pngInfo.id}`, { cookie: remoteCookie })).status === 401, 'original served')
+      assert((await upload(png, 'image/png', { cookie: remoteCookie })).status === 401, 'a remote uploaded')
+      assert((await bake(pngInfo.id, { rows: 1, columns: 1 }, centre, { cookie: remoteCookie })).status === 401, 'a remote baked')
+    })
 
     await check('unused images are cleaned up, used ones and their current bake kept', async () => {
       const used = await ok(await upload(png, 'image/png'))
@@ -1827,7 +2884,7 @@ async function imageChecks() {
 
 /* -------------------------------------------------------------------- report */
 
-function report() {
+async function report() {
   for (const s of sockets) {
     try {
       s.close()
@@ -1844,8 +2901,7 @@ function report() {
   )
 
   if (skipped) {
-    console.log('\nSkipped checks are not passes. Re-run with MACROTOUCH_DATA_DIR set to an empty')
-    console.log('directory, matching the server under test, to cover them.')
+    console.log('\nSkipped checks are not passes. Each one says what it needs; `--spawn` provides all of it.')
   }
 
   if (failed.length) {
@@ -1853,11 +2909,13 @@ function report() {
     for (const f of failed) console.log(`  ${f.group} → ${f.name}\n    ${f.error}`)
   }
 
+  await stopMaster()
   process.exit(failed.length ? 1 : 0)
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error('\nHarness could not run:', err.message)
-  console.error(`Is the server up? Expected a websocket at ${WS_URL}.`)
+  if (!SPAWN) console.error(`Is the server up? Expected a websocket at ${WS_URL}.`)
+  await stopMaster()
   process.exit(2)
 })

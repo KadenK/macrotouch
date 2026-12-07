@@ -31,6 +31,7 @@
     "build:master": "esbuild src/master-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/master/index.mjs --external:ws --external:sharp --external:svgo",
     "build:action": "esbuild src/action-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/action/index.mjs --external:ws --external:node-notifier",
     "build:sdk": "node scripts/build-sdk.mjs",
+    "cli": "tsx src/master-server/index.ts cli",
     "start:master": "node .out/master/index.mjs",
     "start:action": "node .out/action/index.mjs",
     "typecheck:protocol": "tsc -p tsconfig.protocol.json"
@@ -52,6 +53,7 @@
     "@nuxt/eslint": "^1.15.1",
     "@nuxt/icon": "^2.2.1",
     "@pinia/nuxt": "^1.0.3",
+    "@types/node": "^24.19.2",
     "@types/node-notifier": "^8.0.5",
     "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.1",
@@ -70,6 +72,7 @@
     "postcss-nested": "^9.0.1",
     "qrcode": "^1.5.4",
     "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
     "vue": "^3.5.28",
     "wait-on": "^9.0.4"
   },

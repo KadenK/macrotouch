@@ -1,12 +1,12 @@
-// Flow: tap a macro on the controller
+// Flow: tap a macro on a remote
 views "4. Flows" {
   dynamic view flow-trigger-macro {
     variant sequence
     title 'Run a Macro'
 
-    user -> macrotouch.controller.cell 'taps'
-    macrotouch.controller.cell -> macrotouch.controller.ws 'trigger macroId'
-    macrotouch.controller.ws -> macrotouch.master.gateway 'macro-trigger'
+    user -> macrotouch.remote.cell 'taps'
+    macrotouch.remote.cell -> macrotouch.remote.ws 'trigger macroId'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'macro-trigger'
     macrotouch.master.gateway -> macrotouch.master.router 'route'
     macrotouch.master.router -> macrotouch.master.store 'look up macro'
     macrotouch.master.router -> macrotouch.master.actionServers 'resolve deviceId (default: local)'
@@ -28,10 +28,10 @@ views "4. Flows" {
         }
         macrotouch.action.masterLink <- macrotouch.action.runner 'result / error'
         macrotouch.master.gateway <- macrotouch.action.masterLink 'action-result'
-        macrotouch.controller.ws <- macrotouch.master.gateway 'action-result'
+        macrotouch.remote.ws <- macrotouch.master.gateway 'action-result'
       }
       else {
-        macrotouch.controller.ws <- macrotouch.master.gateway 'error: action server offline'
+        macrotouch.remote.ws <- macrotouch.master.gateway 'error: action server offline'
       }
     }
   }

@@ -4,10 +4,10 @@ views "4. Flows" {
     variant sequence
     title 'Live Action State (Volume)'
 
-    user -> macrotouch.controller.grid 'opens screen'
-    macrotouch.controller.grid -> macrotouch.controller.store 'setScreen()'
-    macrotouch.controller.store -> macrotouch.controller.ws 'view-screen'
-    macrotouch.controller.ws -> macrotouch.master.gateway 'view-screen: screenId'
+    user -> macrotouch.remote.grid 'opens screen'
+    macrotouch.remote.grid -> macrotouch.remote.store 'setScreen()'
+    macrotouch.remote.store -> macrotouch.remote.ws 'view-screen'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'view-screen: screenId'
     macrotouch.master.gateway -> macrotouch.master.watch 'setViewedScreen()'
     opt 'watched set changed' {
       macrotouch.master.watch -> macrotouch.master.gateway 'send(deviceId, watch-actions)'
@@ -23,15 +23,15 @@ views "4. Flows" {
         macrotouch.action.monitor -> macrotouch.action.masterLink 'action state'
         macrotouch.action.masterLink -> macrotouch.master.gateway 'action-state'
         macrotouch.master.gateway -> macrotouch.master.actionServers 'cache'
-        macrotouch.master.gateway -> macrotouch.controller.ws 'action-state'
-        macrotouch.controller.ws -> macrotouch.controller.store 'update'
-        macrotouch.controller.store -> macrotouch.controller.cell 'value + appearance'
+        macrotouch.master.gateway -> macrotouch.remote.ws 'action-state'
+        macrotouch.remote.ws -> macrotouch.remote.store 'update'
+        macrotouch.remote.store -> macrotouch.remote.cell 'value + appearance'
       }
     }
 
-    user -> macrotouch.controller.cell 'drags slider'
-    macrotouch.controller.cell -> macrotouch.controller.ws 'trigger macroId, value (throttled)'
-    macrotouch.controller.ws -> macrotouch.master.gateway 'macro-trigger'
+    user -> macrotouch.remote.cell 'drags slider'
+    macrotouch.remote.cell -> macrotouch.remote.ws 'trigger macroId, value (throttled)'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'macro-trigger'
     macrotouch.master.gateway -> macrotouch.action.masterLink 'run-action (via router, see Run a Macro)'
     macrotouch.action.masterLink -> macrotouch.action.runner 'run'
     macrotouch.action.runner -> macrotouch.action.actions 'execute(value)'

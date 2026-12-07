@@ -4,16 +4,17 @@ views "4. Flows" {
     variant sequence
     title 'Pair a Remote or Editor'
 
-    user -> macrotouch.editor.pair 'opens the Pair page'
-    macrotouch.editor.pair -> macrotouch.editor.ws 'send(resume-pairing)'
-    macrotouch.editor.ws -> macrotouch.master.gateway 'resume-pairing'
-    macrotouch.master.gateway -> macrotouch.master.pairing 'resume()'
-    macrotouch.master.pairing -> macrotouch.master.gateway 'mode: on'
+    user -> macrotouch.editor.pair 'presses Pair a device on the Devices page'
+    macrotouch.editor.pair -> macrotouch.editor.ws 'send(pair-heartbeat), every 10 s'
+    macrotouch.editor.ws -> macrotouch.master.gateway 'pair-heartbeat'
+    macrotouch.master.gateway -> macrotouch.master.pairing 'heartbeat()'
+    macrotouch.master.pairing -> macrotouch.master.gateway 'mode: on until 20 s after the last heartbeat, 10 min at most'
     macrotouch.master.gateway -> macrotouch.editor.ws 'pairing-mode'
 
-    macrotouch.controller.start -> macrotouch.controller.ws 'send(pair-request)'
-    macrotouch.controller.ws -> macrotouch.master.gateway 'pair-request: role, label'
+    macrotouch.remote.start -> macrotouch.remote.ws 'send(pair-request)'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'pair-request: role, label'
     macrotouch.master.gateway -> macrotouch.master.pairing 'request(role, label)'
+    macrotouch.master.gateway -> macrotouch.remote.ws 'pair-pending'
     macrotouch.master.pairing -> macrotouch.master.gateway 'prompt'
     macrotouch.master.gateway -> macrotouch.editor.ws 'pair-prompt: role, IP, user agent'
     macrotouch.editor.ws -> macrotouch.editor.pair 'show the confirm popup'
@@ -24,24 +25,26 @@ views "4. Flows" {
     macrotouch.master.pairing -> macrotouch.master.pairing 'pick the correct number and four others'
     macrotouch.master.pairing -> macrotouch.master.gateway 'challenge, choices'
     macrotouch.master.gateway -> macrotouch.editor.ws 'pair-challenge: the correct number'
-    macrotouch.master.gateway -> macrotouch.controller.ws 'pair-choices: five numbers'
-    macrotouch.controller.ws -> macrotouch.controller.start 'show the numbers'
-    user -> macrotouch.controller.start 'taps one number'
-    macrotouch.controller.start -> macrotouch.controller.ws 'send(pair-answer)'
-    macrotouch.controller.ws -> macrotouch.master.gateway 'pair-answer: choice'
+    macrotouch.master.gateway -> macrotouch.remote.ws 'pair-choices: five numbers'
+    macrotouch.remote.ws -> macrotouch.remote.start 'show the numbers'
+    user -> macrotouch.remote.start 'taps one number'
+    macrotouch.remote.start -> macrotouch.remote.ws 'send(pair-answer)'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'pair-answer: choice'
     macrotouch.master.gateway -> macrotouch.master.pairing 'answer(choice)'
 
     alt {
       when 'correct number' {
-        macrotouch.master.pairing -> macrotouch.master.devices 'create(role, label)'
         macrotouch.master.pairing -> macrotouch.master.gateway 'result: ticket'
-        macrotouch.master.gateway -> macrotouch.controller.ws 'pair-result: ticket'
-        macrotouch.controller.start -> macrotouch.master.http 'POST /api/pair/complete: ticket'
+        macrotouch.master.gateway -> macrotouch.remote.ws 'pair-result: ticket'
+        macrotouch.master.gateway -> macrotouch.editor.ws 'pair-closed: paired'
+        macrotouch.remote.start -> macrotouch.master.http 'POST /api/pair/complete: ticket'
         macrotouch.master.http -> macrotouch.master.pairing 'complete(ticket)'
-        macrotouch.controller.start <- macrotouch.master.http 'Set-Cookie: credential'
+        macrotouch.master.pairing -> macrotouch.master.devices 'create(role, label)'
+        macrotouch.remote.start <- macrotouch.master.http 'Set-Cookie: credential'
       }
       else 'wrong number, one attempt only' {
-        macrotouch.master.gateway -> macrotouch.controller.ws 'error: pair-failed'
+        macrotouch.master.gateway -> macrotouch.remote.ws 'error: pair-failed'
+        macrotouch.master.gateway -> macrotouch.editor.ws 'pair-closed: failed'
       }
     }
   }

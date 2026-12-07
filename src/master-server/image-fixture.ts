@@ -1,7 +1,8 @@
 // An isolated HTTP server for the macro image checks: its own data directory, port and token.
 import { startHttpServer } from './http'
 import { MacroImages } from './macro-images'
-import { PairingToken } from './pairing'
+import { PairingService } from './pairing'
+import { DeviceStore } from './devices'
 import { PluginRegistry } from './plugin-registry'
 
 const dataRoot = process.env.MACROTOUCH_DATA_DIR!
@@ -16,10 +17,10 @@ if (process.env.MODE === 'gc') {
   console.log(JSON.stringify({ originals: readdirSync(images.originalsDir), baked: readdirSync(images.bakedDir) }))
   process.exit(0)
 }
-startHttpServer(
-  Number(process.env.MACROTOUCH_HTTP_PORT),
-  process.env.MACROTOUCH_STATIC_DIR!,
-  new PairingToken(dataRoot),
-  new PluginRegistry(dataRoot),
+const devices = new DeviceStore(dataRoot)
+startHttpServer(Number(process.env.MACROTOUCH_HTTP_PORT), process.env.MACROTOUCH_STATIC_DIR!, {
+  devices,
+  pairing: new PairingService(devices, dataRoot),
+  plugins: new PluginRegistry(dataRoot),
   images,
-)
+})

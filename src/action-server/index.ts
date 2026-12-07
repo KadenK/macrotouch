@@ -9,7 +9,7 @@ import { PluginHost } from './plugin-host'
  *
  * Connects to the master server, runs actions requested by it, and reports the
  * live state of the actions it is asked to watch.
- * `MACROTOUCH_MASTER_URL` points at a different master when needed.
+ * Use `--enroll <token>` to enroll, and `MACROTOUCH_MASTER_URL` to select a master.
  */
 
 const url = process.env.MACROTOUCH_MASTER_URL || `ws://${DEFAULT_MASTER.host}:${DEFAULT_MASTER.wsPort}`

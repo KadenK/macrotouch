@@ -1,5 +1,4 @@
 import { useRuntimeConfig } from '#app'
-import { usePairingToken } from './usePairingToken'
 import { WEBSOCKET_PORT } from '~~/packages/shared/websocket'
 import { PROTOCOL_VERSION } from '~~/packages/shared/protocol'
 import type {
@@ -7,7 +6,14 @@ import type {
   ActionStateMessage,
   CatalogsMessage,
   ClientToMasterMessage,
+  DevicesMessage,
+  DeviceUpdate,
+  EnrollmentToken,
   MasterToClientMessage,
+  PairChallenge,
+  PairClosed,
+  PairingMode,
+  PairPrompt,
   ProtocolError,
   ProtocolErrorCode,
   Snapshot,
@@ -20,15 +26,33 @@ type WebSocketHandlers = {
   catalogs?: (catalogs: CatalogsMessage) => void
   actionState?: (states: ActionStateMessage['states']) => void
   actionResult?: (result: ActionResult) => void
-  pairingToken?: (token: string) => void
+  devices?: (message: DevicesMessage) => void
+  deviceUpdate?: (message: DeviceUpdate) => void
+  pairingMode?: (message: PairingMode) => void
+  pairPrompt?: (message: PairPrompt) => void
+  pairChallenge?: (message: PairChallenge) => void
+  pairClosed?: (message: PairClosed) => void
+  enrollmentToken?: (message: EnrollmentToken) => void
   error?: (error: ProtocolError) => void
   open?: () => void
   close?: () => void
   socketError?: (error: Event) => void
 }
 
-/** `/screen` is the touch runtime; everything else is the editor. */
-const roleForPath = (pathname: string) => (pathname.startsWith('/screen') ? 'controller' : 'editor')
+/** `/remote` is the touch runtime and `/editor*` is the editor. Other pages (claim, pair) have no session to open. */
+export const roleForPath = (pathname: string): 'remote' | 'editor' | null => {
+  if (pathname === '/remote' || pathname === '/remote/') return 'remote'
+  if (pathname === '/editor' || pathname.startsWith('/editor/')) return 'editor'
+  return null
+}
+
+/** The master's websocket: the page's own host, on the websocket port. The device cookie rides along. */
+export const masterSocketUrl = (): string => {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const { masterHost, websocketPort } = useRuntimeConfig().public
+  const host = masterHost || window.location.hostname
+  return `${protocol}//${host}:${websocketPort || WEBSOCKET_PORT}`
+}
 
 /**
  * Connection state as the UI needs to see it.
@@ -42,17 +66,22 @@ export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'offline
 /**
  * Refusals, as opposed to a dropped wire. These stop the retry loop.
  *
- * A phone holding a stale token has to stop and show the pairing screen rather
- * than hammer the master, so `invalid-token` is terminal too (MAC-31). Every
- * other code is recoverable and leaves the connection alone.
+ * A device that is unpaired or was revoked has to stop and show the pairing
+ * screen rather than hammer the master. Every other code is recoverable and
+ * leaves the connection alone.
  */
-const FATAL_CODES = new Set<ProtocolErrorCode>(['unsupported-protocol-version', 'invalid-token'])
+const FATAL_CODES = new Set<ProtocolErrorCode>([
+  'unsupported-protocol-version',
+  'not-paired',
+  'revoked',
+  'bad-origin',
+  'wrong-role',
+])
 
 const FIRST_RETRY_MS = 500
 const MAX_RETRY_MS = 15_000
 
 const createWebSocket = () => {
-  const { clientToken } = usePairingToken()
   const ws = ref<WebSocket | null>(null)
   const isConnected = ref(false)
   const status = ref<ConnectionStatus>('connecting')
@@ -95,14 +124,12 @@ const createWebSocket = () => {
   function openSocket() {
     if (ws.value) return
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const { masterHost, websocketPort } = useRuntimeConfig().public
-    const host = masterHost || window.location.hostname
-    const port = websocketPort || WEBSOCKET_PORT
+    const role = roleForPath(window.location.pathname)
+    if (!role) return
 
     if (status.value !== 'reconnecting') status.value = 'connecting'
 
-    const socket = new WebSocket(`${protocol}//${host}:${port}`)
+    const socket = new WebSocket(masterSocketUrl())
     ws.value = socket
 
     socket.onopen = () => {
@@ -115,10 +142,7 @@ const createWebSocket = () => {
       send({
         type: 'hello',
         protocolVersion: PROTOCOL_VERSION,
-        role: roleForPath(window.location.pathname),
-        // Omitted rather than sent empty on the host, which pairs by its socket
-        // address and would be refused for presenting a blank token.
-        ...(clientToken.value ? { token: clientToken.value } : {}),
+        role,
       })
       handlers.open?.()
       console.log('WebSocket connected')
@@ -145,8 +169,26 @@ const createWebSocket = () => {
         case 'catalogs':
           handlers.catalogs?.(data)
           break
-        case 'pairing-token':
-          handlers.pairingToken?.(data.token)
+        case 'devices':
+          handlers.devices?.(data)
+          break
+        case 'device-update':
+          handlers.deviceUpdate?.(data)
+          break
+        case 'pairing-mode':
+          handlers.pairingMode?.(data)
+          break
+        case 'pair-prompt':
+          handlers.pairPrompt?.(data)
+          break
+        case 'pair-challenge':
+          handlers.pairChallenge?.(data)
+          break
+        case 'pair-closed':
+          handlers.pairClosed?.(data)
+          break
+        case 'enrollment-token':
+          handlers.enrollmentToken?.(data)
           break
         case 'error':
           // The master closes the socket straight after a fatal error, so record
@@ -229,7 +271,7 @@ let singleton: ReturnType<typeof createWebSocket> | null = null
 export const useWebSocket = () => {
   if (!singleton) {
     singleton = createWebSocket()
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && roleForPath(window.location.pathname)) {
       singleton.connect()
     }
   }

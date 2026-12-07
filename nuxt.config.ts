@@ -1,4 +1,4 @@
-import { HTTP_PORT, WEBSOCKET_PORT } from './packages/shared/websocket'
+import { WEBSOCKET_PORT } from './packages/shared/websocket'
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
@@ -11,6 +11,15 @@ export default defineNuxtConfig({
     output: { dir: '.out/output' },
     // Nitro's dev key-value mount defaults to .data/kv at the root. Nothing here uses it.
     devStorage: { data: { driver: 'fs', base: './.out/data/kv' } },
+    // In dev Nuxt serves the pages, so the master's HTTP routes are proxied to
+    // keep every request same-origin and the device cookie attached.
+    devProxy: Object.fromEntries(
+      ['/api', '/macro-images', '/plugins'].map((prefix) => [
+        prefix,
+        // No changeOrigin: the master checks Origin against Host, so Host must stay the page's.
+        { target: `http://localhost:${process.env.MASTER_HTTP_PORT || 4323}${prefix}` },
+      ]),
+    ),
   },
 
   devtools: { enabled: true },
@@ -49,12 +58,11 @@ export default defineNuxtConfig({
   // Disable SSR — Electron renders client-side only
   ssr: false,
 
-  // Where the web apps find the master server. An empty host means the host
-  // that served the page.
+  // Where the web apps find the master's websocket. An empty host means the host
+  // that served the page. HTTP is always same-origin, so it needs no setting.
   runtimeConfig: {
     public: {
       masterHost: process.env.MASTER_HOST || '',
-      masterHttpPort: Number(process.env.MASTER_HTTP_PORT || HTTP_PORT),
       websocketPort: Number(process.env.WS_PORT || WEBSOCKET_PORT),
     },
   },

@@ -1,3 +1,4 @@
+import os from 'node:os'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -24,7 +25,13 @@ const MAX_DELAY_MS = 10000
 const STABLE_MS = 30000
 
 /** Keeps the local action server running: restarts it on any exit that stop() did not ask for. */
-export function createActionServerLauncher({ masterUrl }: { masterUrl: string }) {
+export function createActionServerLauncher({
+  masterUrl,
+  mintEnrollmentToken,
+}: {
+  masterUrl: string
+  mintEnrollmentToken: (label: string) => { token: string }
+}) {
   let child: ChildProcess | undefined
   let restartTimer: NodeJS.Timeout | undefined
   let stopping = false
@@ -45,7 +52,12 @@ export function createActionServerLauncher({ masterUrl }: { masterUrl: string })
     const args = entry.endsWith('.ts') ? ['--import', 'tsx', entry] : [entry]
     const startedAt = Date.now()
     const processChild = spawn(process.execPath, args, {
-      env: { ...process.env, MACROTOUCH_MASTER_URL: masterUrl, MACROTOUCH_LOCAL_NODE: '1' },
+      env: {
+        ...process.env,
+        MACROTOUCH_MASTER_URL: masterUrl,
+        MACROTOUCH_LOCAL_NODE: '1',
+        MACROTOUCH_ENROLL_TOKEN: mintEnrollmentToken(os.hostname()).token,
+      },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     child = processChild
@@ -66,6 +78,10 @@ export function createActionServerLauncher({ masterUrl }: { masterUrl: string })
       console.log(`[action-server] exited (${signal ?? code})`)
       if (child !== processChild) return
       child = undefined
+      if (code === 78) {
+        console.error('[action-server] credential refused; restart the master to enroll again')
+        return
+      }
       scheduleRestart(startedAt)
     })
   }

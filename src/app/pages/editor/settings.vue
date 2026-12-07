@@ -2,7 +2,7 @@
   <div class="settings-page">
     <SidebarContent>
       <SidebarSection title="Settings">
-        <SidebarItem v-for="s in visibleSections" :key="s.id" :selected="s.id === section" @click="section = s.id">
+        <SidebarItem v-for="s in sections" :key="s.id" :selected="s.id === section" @click="section = s.id">
           {{ s.label }}
         </SidebarItem>
       </SidebarSection>
@@ -39,23 +39,9 @@
             </SettingRow>
           </template>
         </SettingsGroup>
-
-        <!-- Shown only on the local editor: the one the master accepts regenerate-token from
-               and the only one it tells the token to. -->
-        <SettingsGroup v-if="hostToken" title="Pairing">
-          <SettingRow
-            label="Pairing token"
-            hint="Phones you have paired hold this token. Regenerating it disconnects them, and each has to scan the QR code on the Connect page again."
-          >
-            <button class="danger-btn" @click="regenerateToken">Regenerate</button>
-          </SettingRow>
-          <p v-if="regenerated" class="regen-note">
-            New token generated. Paired devices have been disconnected — re-pair them from the Connect page.
-          </p>
-        </SettingsGroup>
       </template>
 
-      <PluginsSettings v-else-if="section === 'plugins' && hostToken" />
+      <PluginsSettings v-else-if="section === 'plugins'" />
 
       <!-- Remote -->
       <template v-else-if="section === 'remote'">
@@ -106,12 +92,10 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMacroStore } from '~/stores/macro'
-import { usePairingToken } from '~/composables/usePairingToken'
 import { useTheme } from '~/composables/useTheme'
-import { useWebSocket } from '~/composables/useWebSocket'
 import { colorFromHex, colorToHex } from '~~/packages/shared/types'
 import type { MacroSettings } from '~~/packages/shared/types'
 import ColorInput from '~/components/input/colorInput.vue'
@@ -135,31 +119,9 @@ const sections = [
 ] as const
 
 const section = ref<(typeof sections)[number]['id']>('editor')
-const visibleSections = computed(() => sections.filter((item) => item.id !== 'plugins' || hostToken.value))
 const currentLabel = computed(() => sections.find((s) => s.id === section.value)?.label)
 
 const { isDark, toggle: toggleTheme } = useTheme()
-
-// --- Pairing: sent on the socket rather than through the store, because it
-// rotates a credential on the master and is not an edit to the state the store owns.
-const { hostToken } = usePairingToken()
-const ws = useWebSocket()
-const regenerated = ref(false)
-
-function regenerateToken() {
-  const ok = confirm(
-    'Regenerate the pairing token?\n\nEvery paired device will be disconnected and has to scan the QR code again.',
-  )
-  if (!ok) return
-  ws.send({ type: 'regenerate-token' })
-}
-
-// Confirmation comes from the master's reply, not from the click: the new token
-// is what proves the regeneration actually happened. A first value is the
-// snapshot arriving, which is not one.
-watch(hostToken, (next, previous) => {
-  if (previous) regenerated.value = true
-})
 
 // --- Settings: every control saves as soon as it changes ---
 const store = useMacroStore()
@@ -242,27 +204,5 @@ const startOnBoot = desktopSetting('startOnBoot')
   font-weight: 700;
   margin-bottom: var(--space-6);
   color: var(--color-ink);
-}
-
-.danger-btn {
-  padding: 0.5rem 1.25rem;
-  border: 1px solid var(--color-danger);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  color: var(--color-danger);
-  font-size: 0.95rem;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-
-  &:hover {
-    background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface));
-  }
-}
-
-.regen-note {
-  margin-top: var(--space-2);
-  font-size: var(--text-sm);
-  color: var(--color-muted);
 }
 </style>

@@ -29,12 +29,12 @@ views "4. Flows" {
     macrotouch.editor.ws -> macrotouch.master.gateway 'commands'
     macrotouch.master.gateway -> macrotouch.master.store 'apply(command)'
     macrotouch.master.store -> macrotouch.master.gateway 'change'
-    macrotouch.master.gateway -> macrotouch.controller.ws 'state-patch'
-    macrotouch.controller.ws -> macrotouch.controller.store 'message'
+    macrotouch.master.gateway -> macrotouch.remote.ws 'state-patch'
+    macrotouch.remote.ws -> macrotouch.remote.store 'message'
 
-    macrotouch.controller.cell -> macrotouch.master.http 'GET /macro-images/baked/<id>-<rev>.webp'
+    macrotouch.remote.cell -> macrotouch.master.http 'GET /macro-images/baked/<id>-<rev>.webp'
     macrotouch.master.http -> macrotouch.master.imageStore 'readBaked(file)'
     macrotouch.master.http <- macrotouch.master.imageStore 'file'
-    macrotouch.controller.cell <- macrotouch.master.http 'image (cached, never changes)'
+    macrotouch.remote.cell <- macrotouch.master.http 'image (cached, never changes)'
   }
 }

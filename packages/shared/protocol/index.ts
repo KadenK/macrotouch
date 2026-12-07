@@ -1,7 +1,7 @@
 /**
  * The MacroTouch message protocol.
  *
- * Every message between the master server, the editor, the controller, the
+ * Every message between the master server, the editor, the remote, the
  * Action Server, and Electron is declared here. Types only — no transport, no
  * behavior.
  *
@@ -17,9 +17,32 @@
 import type { ActionResult, ActionStateMessage, MacroTrigger, RunAction, ViewScreen, WatchActions } from './actions'
 import type { StateCommand } from './commands'
 import type { ProtocolErrorMessage } from './errors'
-import type { CatalogsMessage, ControllerHello, EditorHello, Hello, NodeHello, Snapshot } from './handshake'
+import type { ActionServerHello, CatalogsMessage, EditorHello, Hello, RemoteHello, Snapshot } from './handshake'
 import type { Quit } from './lifecycle'
-import type { PairingTokenMessage, RegenerateToken } from './pairing'
+import type {
+  Claim,
+  Claimed,
+  CreateEnrollmentToken,
+  DevicesMessage,
+  DeviceUpdate,
+  Enroll,
+  Enrolled,
+  EnrollmentToken,
+  PairAnswer,
+  PairChallenge,
+  PairChoices,
+  PairClosed,
+  PairDecision,
+  PairHeartbeat,
+  PairingMode,
+  PairPending,
+  PairPrompt,
+  PairRequest,
+  PairResult,
+  ResumePairing,
+  RevokeDevice,
+  UpdateDevice,
+} from './pairing'
 import type { StatePatch } from './sync'
 import type { InstallPlugin, ListOptions, PluginSecrets, PluginSync, TestPlugin } from './plugins'
 
@@ -40,38 +63,62 @@ export * from './plugins'
  * every handler to carry cases it can never receive.
  */
 
-/** Editor or controller to master. */
+/** Editor or remote to master, including the pre-auth pairing messages from an unpaired browser. */
 export type ClientToMasterMessage =
   | EditorHello
-  | ControllerHello
+  | RemoteHello
   | StateCommand
   | MacroTrigger
   | ViewScreen
-  | RegenerateToken
+  | Claim
+  | PairRequest
+  | PairAnswer
+  | PairDecision
+  | PairHeartbeat
+  | ResumePairing
+  | CreateEnrollmentToken
+  | UpdateDevice
+  | RevokeDevice
+  | Quit
   | InstallPlugin
   | PluginSecrets
   | ListOptions
   | TestPlugin
 
-/** Master to editor or controller. */
+/** Master to editor, remote, or an unpaired browser. */
 export type MasterToClientMessage =
   | Snapshot
   | CatalogsMessage
   | StatePatch
   | ActionResult
   | ActionStateMessage
-  | PairingTokenMessage
+  | Claimed
+  | PairPending
+  | PairPrompt
+  | PairChallenge
+  | PairChoices
+  | PairResult
+  | PairClosed
+  | PairingMode
+  | EnrollmentToken
+  | DevicesMessage
+  | DeviceUpdate
   | ProtocolErrorMessage
 
-/** Action Server to master. */
-export type NodeToMasterMessage = NodeHello | ActionResult | ActionStateMessage
+/** Action Server to master. `enroll` is pre-auth. */
+export type ActionServerToMasterMessage = ActionServerHello | Enroll | ActionResult | ActionStateMessage
 
 /** Master to Action Server. */
-export type MasterToNodeMessage =
-  RunAction | WatchActions | Quit | PluginSync | PluginSecrets | ListOptions | TestPlugin
-
-/** Electron to master. */
-export type DesktopToMasterMessage = Quit
+export type MasterToActionServerMessage =
+  | Enrolled
+  | RunAction
+  | WatchActions
+  | Quit
+  | PluginSync
+  | PluginSecrets
+  | ListOptions
+  | TestPlugin
+  | ProtocolErrorMessage
 
 /**
  * Every message in the protocol, in any direction.
@@ -80,11 +127,6 @@ export type DesktopToMasterMessage = Quit
  * which each carry only the role they accept.
  */
 export type ProtocolMessage =
-  | Hello
-  | ClientToMasterMessage
-  | MasterToClientMessage
-  | NodeToMasterMessage
-  | MasterToNodeMessage
-  | DesktopToMasterMessage
+  Hello | ClientToMasterMessage | MasterToClientMessage | ActionServerToMasterMessage | MasterToActionServerMessage
 
 export type ProtocolMessageType = ProtocolMessage['type']

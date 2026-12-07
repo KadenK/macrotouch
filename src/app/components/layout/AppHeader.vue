@@ -1,14 +1,14 @@
 <template>
   <header class="app-header">
-    <NuxtLink to="/home" class="brand-link">
+    <NuxtLink to="/editor" class="brand-link">
       <Icon class="logo" name="mt:logo" size="2rem" />
       <span class="brand">MacroTouch</span>
     </NuxtLink>
 
     <NavTabs class="header-tabs" aria-label="Main">
-      <NavTab to="/home">Home</NavTab>
-      <NavTab to="/connect">Connect</NavTab>
-      <NavTab to="/settings">Settings</NavTab>
+      <NavTab to="/editor">Home</NavTab>
+      <NavTab to="/editor/devices">Devices</NavTab>
+      <NavTab to="/editor/settings">Settings</NavTab>
     </NavTabs>
 
     <div class="header-actions">

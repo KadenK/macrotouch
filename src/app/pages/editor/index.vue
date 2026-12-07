@@ -59,7 +59,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMacroStore } from '~/stores/macro'
-import MacroGridScreen from '../components/screen/screen.vue'
+import MacroGridScreen from '~/components/screen/screen.vue'
 import { createMacroScreen, colorFromHex } from '~~/packages/shared/types'
 import type { Color, MacroScreen } from '~~/packages/shared/types'
 import Modal from '~/components/ui/Modal.vue'

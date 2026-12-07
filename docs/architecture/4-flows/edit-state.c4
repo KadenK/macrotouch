@@ -14,7 +14,7 @@ views "4. Flows" {
     macrotouch.master.store -> macrotouch.master.gateway 'state changed'
     parallel {
       macrotouch.master.gateway -> macrotouch.editor.ws 'state-patch'
-      macrotouch.master.gateway -> macrotouch.controller.ws 'state-patch'
+      macrotouch.master.gateway -> macrotouch.remote.ws 'state-patch'
     }
   }
 }

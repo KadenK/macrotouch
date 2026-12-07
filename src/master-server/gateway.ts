@@ -1,18 +1,20 @@
 import { WebSocketServer } from 'ws'
 import type {
-  NodeHello,
+  ActionServerHello,
   MasterToClientMessage,
   ProtocolError,
   ProtocolRole,
   StateCommand,
 } from '../../packages/shared/protocol'
 import { PluginRegistry } from './plugin-registry'
-import type { Macro } from '../../packages/shared/types'
+import { actionStateKey, type Macro } from '../../packages/shared/types'
 import { PROTOCOL_VERSION } from '../../packages/shared/protocol'
 import { ActionStateHub } from './action-state'
 import { ActionRouter } from './action-router'
-import { NodeRegistry } from './node-registry'
-import { isLoopback, type PairingToken } from './pairing'
+import { ActionServerRegistry } from './action-server-registry'
+import { type PairingService } from './pairing'
+import { DeviceStore, cookieSecret, deviceInfo, validOrigin } from './devices'
+import type { MacroState } from '../../packages/shared/types/state'
 import { StateFile } from './state-file'
 import { MacroImages, collectImageRefs } from './macro-images'
 import { StateStore, isProtocolError } from './state-store'
@@ -37,10 +39,14 @@ export type WebSocketConnection = {
 type Client = {
   socket: WebSocketConnection
   role: ProtocolRole | null
-  /** The screen a controller is showing, which decides the actions watched for it. */
+  /** The screen a remote is showing, which decides the actions watched for it. */
   viewedScreenId: string | null
-  /** From this computer, so exempt from the pairing token and allowed to quit. */
-  fromLoopback: boolean
+  /** The paired device behind this socket, set by an authenticated hello. */
+  deviceId?: string
+  address?: string
+  userAgent: string
+  remoteState?: MacroState
+  allowedKey?: string
 }
 
 const COMMAND_TYPES = new Set<StateCommand['type']>([
@@ -56,17 +62,18 @@ const COMMAND_TYPES = new Set<StateCommand['type']>([
 ])
 
 export type GatewayOptions = {
-  /** Shared with the HTTP server, so a regeneration takes effect on both at once. */
-  pairing: PairingToken
+  /** Shared with the HTTP server and the control socket, so all three see one pairing state. */
+  pairing: PairingService
+  devices: DeviceStore
   plugins?: PluginRegistry
   /** Custom macro images; unused ones are deleted as the state changes. */
   images?: MacroImages
-  /** Called when Electron on this computer asks the master to stop. */
+  /** Called when an editor (usually Electron, on exit) asks the master to stop. */
   onQuit?: () => void
 }
 
 export function startGateway(port: number, options: GatewayOptions) {
-  const { pairing } = options
+  const { pairing, devices } = options
   const plugins = options.plugins ?? new PluginRegistry(new StateFile().dataRoot)
   const stateFile = new StateFile()
   const store = new StateStore(stateFile.load())
@@ -84,7 +91,7 @@ export function startGateway(port: number, options: GatewayOptions) {
   }
   sweepImages()
   plugins.setCurrentState(() => store.getState().plugins)
-  const nodes = new NodeRegistry()
+  const nodes = new ActionServerRegistry()
   const router = new ActionRouter(nodes)
 
   const wss = new WebSocketServer({ port })
@@ -109,12 +116,18 @@ export function startGateway(port: number, options: GatewayOptions) {
     () => store.getState(),
     function* viewedScreens() {
       for (const { role, viewedScreenId } of clients.values()) {
-        if (role === 'controller' && viewedScreenId) yield viewedScreenId
+        if (role === 'remote' && viewedScreenId) yield viewedScreenId
       }
     },
     (msg) => {
-      for (const { socket, role } of clients.values()) {
-        if (role === 'controller') send(socket, msg)
+      for (const client of clients.values()) {
+        if (client.role !== 'remote') continue
+        const visible = visibleStateKeys(client)
+        if (!visible) send(client.socket, msg)
+        else {
+          const states = msg.states.filter((entry) => visible.has(entry.key))
+          if (states.length) send(client.socket, { ...msg, states })
+        }
       }
     },
   )
@@ -126,14 +139,141 @@ export function startGateway(port: number, options: GatewayOptions) {
   const sendError = (socket: WebSocketConnection, error: ProtocolError, requestId?: string) =>
     send(socket, { type: 'error', error, ...(requestId ? { requestId } : {}) })
 
-  /** Patches go to every editor and controller, the sender included. */
+  const info = (id: string) => {
+    const record = devices.get(id)
+    return record
+      ? deviceInfo(
+          record,
+          [...clients.values()].some((c) => c.deviceId === id && c.role !== null),
+        )
+      : undefined
+  }
+  const allDevices = () => devices.list().map((r) => info(r.id)!)
+  const filtered = (client: Client): MacroState => {
+    const state = store.getState(),
+      allowed = devices.get(client.deviceId!)?.settings.allowedScreenIds
+    const screens = Object.fromEntries(
+      Object.entries(state.screens).filter(([id]) => allowed == null || allowed.includes(id)),
+    )
+    const ids = new Set(Object.values(screens).flatMap((s) => s.macroRows.flatMap((r) => r.macrosIds)))
+    return { ...state, screens, macros: Object.fromEntries(Object.entries(state.macros).filter(([id]) => ids.has(id))) }
+  }
+  /**
+   * The action-state keys a screen-limited remote may hear about, or undefined
+   * when it may see every screen. Readings carry no macro id, but they still
+   * describe actions on screens it is not allowed to see.
+   */
+  const visibleStateKeys = (client: Client): Set<string> | undefined => {
+    if (devices.get(client.deviceId!)?.settings.allowedScreenIds == null) return undefined
+    return new Set(
+      Object.values(filtered(client).macros)
+        .filter((macro) => macro.actionId)
+        .map((macro) => actionStateKey(macro.actionId!, macro.parameters, macro.nodeId)),
+    )
+  }
+  const snapshot = (client: Client) => {
+    const state = client.role === 'remote' ? filtered(client) : store.getState()
+    if (client.role === 'remote') {
+      client.remoteState = structuredClone(state)
+      client.allowedKey = JSON.stringify(devices.get(client.deviceId!)?.settings.allowedScreenIds ?? null)
+    }
+    const allState = client.role === 'remote' ? actionState.snapshot() : undefined
+    const visible = client.role === 'remote' ? visibleStateKeys(client) : undefined
+    const cachedState =
+      allState && visible ? Object.fromEntries(Object.entries(allState).filter(([key]) => visible.has(key))) : allState
+    send(client.socket, {
+      type: 'snapshot',
+      protocolVersion: PROTOCOL_VERSION,
+      state,
+      device: info(client.deviceId!),
+      ...(client.role === 'editor' ? { catalogs: nodes.catalogs(), nodes: nodes.infos(), devices: allDevices() } : {}),
+      ...(cachedState ? { actionState: cachedState } : {}),
+    })
+  }
   const broadcast = (msg: MasterToClientMessage) => {
-    for (const { socket, role } of clients.values()) {
-      if (role !== 'node') send(socket, msg)
+    for (const client of clients.values()) {
+      if (client.role === 'editor') send(client.socket, msg)
+      else if (client.role === 'remote' && msg.type === 'state-patch') {
+        const old = client.remoteState,
+          next = filtered(client)
+        const diff = <T>(before: Record<string, T>, after: Record<string, T>): Record<string, T | null> =>
+          Object.fromEntries(
+            [...new Set([...Object.keys(before), ...Object.keys(after)])]
+              .filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+              .map((key) => [key, after[key] ?? null]),
+          )
+        const screens = diff(old?.screens ?? {}, next.screens),
+          macros = diff(old?.macros ?? {}, next.macros)
+        client.remoteState = structuredClone(next)
+        // An edit on a screen this remote cannot see changes nothing it has.
+        if (!Object.keys(screens).length && !Object.keys(macros).length && !msg.settings && !msg.plugins) continue
+        send(client.socket, {
+          type: 'state-patch',
+          screens,
+          macros,
+          ...(msg.settings ? { settings: msg.settings } : {}),
+          ...(msg.plugins ? { plugins: msg.plugins } : {}),
+        })
+      } else if (client.role === 'remote') send(client.socket, msg)
     }
   }
+  const freshEditors = (msg: MasterToClientMessage) => {
+    for (const c of clients.values()) if (c.role === 'editor' && pairing.isFresh(c.socket)) send(c.socket, msg)
+  }
+  pairing.on('mode', (mode) => {
+    for (const c of clients.values()) if (c.role === 'editor') send(c.socket, mode)
+  })
+  pairing.on('prompt', (p) => {
+    send(p.socket, { type: 'pair-pending', requestId: p.requestId, expiresAt: p.expiresAt })
+    freshEditors({
+      type: 'pair-prompt',
+      requestId: p.requestId,
+      role: p.role,
+      label: p.label,
+      ip: p.ip,
+      userAgent: p.userAgent,
+      expiresAt: p.expiresAt,
+    })
+  })
+  pairing.on('challenge', (p, choices) => {
+    freshEditors({ type: 'pair-challenge', requestId: p.requestId, answer: p.answer })
+    send(p.socket, { type: 'pair-choices', requestId: p.requestId, choices })
+  })
+  pairing.on('closed', (p, outcome, ticket) => {
+    freshEditors({ type: 'pair-closed', requestId: p.requestId, outcome })
+    if (outcome !== 'cancelled') {
+      send(p.socket, {
+        type: 'pair-result',
+        requestId: p.requestId,
+        ok: outcome === 'paired',
+        ...(ticket ? { ticket } : {}),
+      })
+      if (outcome !== 'paired')
+        sendError(p.socket, { code: outcome === 'expired' ? 'pair-expired' : 'pair-failed', message: 'Pairing failed' })
+    }
+  })
+  devices.on('change', (id: string) => {
+    for (const c of clients.values()) {
+      if (c.role === 'editor') send(c.socket, { type: 'devices', devices: allDevices() })
+      if (c.deviceId === id && c.role && c.role !== 'action-server') {
+        const device = info(id)
+        if (device) {
+          send(c.socket, { type: 'device-update', device })
+          if (c.role === 'remote' && c.allowedKey !== JSON.stringify(device.settings.allowedScreenIds ?? null))
+            snapshot(c)
+        }
+      }
+    }
+  })
+  devices.on('revoked', (id: string) => {
+    for (const c of clients.values())
+      if (c.deviceId === id) {
+        sendError(c.socket, { code: 'revoked', message: 'Device revoked' })
+        c.socket.close()
+      }
+  })
 
-  const nodePlugins = new Map<WebSocketConnection, NodeHello['plugins']>()
+  const nodePlugins = new Map<WebSocketConnection, ActionServerHello['plugins']>()
   // Track attempts only across node hellos, not broadcasts, which may overlap in flight.
   const syncProgress = new Map<
     WebSocketConnection,
@@ -194,28 +334,6 @@ export function startGateway(port: number, options: GatewayOptions) {
     actionState.recompute()
   })
 
-  /**
-   * Close every connection that came from another device.
-   *
-   * Called after a regeneration: those clients hold a token that is no longer
-   * valid, and leaving them connected would let a revoked device keep running
-   * macros until it happened to disconnect.
-   */
-  const dropRemoteClients = () => {
-    for (const { socket, fromLoopback: local } of clients.values()) {
-      if (local) continue
-      sendError(socket, {
-        code: 'invalid-token',
-        message: 'The pairing token was regenerated',
-      })
-      try {
-        socket.close()
-      } catch {
-        // Already gone.
-      }
-    }
-  }
-
   const shutdown = () => {
     if (isShuttingDown) return
     isShuttingDown = true
@@ -237,16 +355,21 @@ export function startGateway(port: number, options: GatewayOptions) {
   process.once('SIGTERM', shutdown)
   process.once('beforeExit', shutdown)
 
-  wss.on('connection', (socket: WebSocketConnection, req: { socket: { remoteAddress?: string } }) => {
-    const fromLoopback = isLoopback(req.socket.remoteAddress)
+  wss.on('connection', (socket, req) => {
+    if (!validOrigin(req.headers.origin, req.headers.host)) {
+      sendError(socket, { code: 'bad-origin', message: 'Origin does not match host' })
+      socket.close()
+      return
+    }
+    const credential = devices.authenticate(cookieSecret(req.headers.cookie))
     const client: Client = {
       socket,
       role: null,
       viewedScreenId: null,
-      fromLoopback,
+      address: req.socket.remoteAddress,
+      userAgent: req.headers['user-agent'] ?? '',
     }
     clients.set(socket, client)
-    console.log('WebSocket client connected')
 
     socket.on('message', (raw: { toString(): string }) => {
       const msg = parseClientMessage(raw.toString())
@@ -257,13 +380,31 @@ export function startGateway(port: number, options: GatewayOptions) {
         return
       }
 
-      if (msg.type === 'quit') {
-        if (fromLoopback) options.onQuit?.()
-        else
-          sendError(socket, {
-            code: 'invalid-message',
-            message: 'quit is only accepted from this computer',
-          })
+      if (client.role === null && msg.type !== 'hello') {
+        if (msg.type === 'claim') {
+          const ticket = pairing.claim(msg.code)
+          if (ticket) send(socket, { type: 'claimed', ticket })
+          else sendError(socket, { code: 'bad-code', message: 'Invalid setup code' })
+          return
+        }
+        if (msg.type === 'pair-request') {
+          const result = pairing.request(socket, msg.role, msg.label, client.address ?? '', client.userAgent)
+          if (typeof result === 'string') sendError(socket, { code: result, message: result })
+          return
+        }
+        if (msg.type === 'pair-answer') {
+          if (!pairing.answer(socket, msg.requestId, msg.choice))
+            sendError(socket, { code: 'pair-failed', message: 'Invalid pairing request' })
+          return
+        }
+        if (msg.type === 'enroll') {
+          const result = pairing.enroll(msg.token, msg.nodeId, msg.label)
+          if (result)
+            socket.send(JSON.stringify({ type: 'enrolled', deviceId: result.record.id, secret: result.secret }))
+          else sendError(socket, { code: 'pair-failed', message: 'Enrollment failed' })
+          return
+        }
+        sendError(socket, { code: 'invalid-message', message: 'Expected hello first' })
         return
       }
 
@@ -279,31 +420,26 @@ export function startGateway(port: number, options: GatewayOptions) {
           return
         }
 
-        // Every role is gated the same way. A connection from this computer is
-        // trusted by its address: the desktop editor and the MacroPad window
-        // both arrive on the loopback interface and carry no token.
-        if (!fromLoopback && !pairing.verify(msg.token)) {
-          const error: ProtocolError = {
-            code: 'invalid-token',
-            message: 'This device is not paired with this computer',
-          }
-          console.warn(`[Pairing] refused a ${msg.role} connection with ${msg.token ? 'a stale' : 'no'} token`)
-          sendError(socket, error)
+        const record =
+          msg.role === 'action-server' ? devices.authenticate(msg.secret) : credential && devices.get(credential.id)
+        if (!record) {
+          sendError(socket, { code: 'not-paired', message: 'Device is not paired' })
           socket.close()
           return
         }
-
-        if (msg.role === 'node') {
-          // Temporary local-only security measure until we have a proper authentication system. Nodes are only accepted from this computer.
-          if (!fromLoopback) {
-            sendError(socket, {
-              code: 'invalid-message',
-              message: 'node connections are only accepted from this computer',
-            })
-            socket.close()
-            return
-          }
-          client.role = 'node'
+        if (
+          (msg.role === 'editor' && record.role !== 'editor') ||
+          (msg.role === 'remote' && record.role !== 'remote' && record.role !== 'editor') ||
+          (msg.role === 'action-server' && (record.role !== 'action-server' || record.nodeId !== msg.nodeId))
+        ) {
+          sendError(socket, { code: 'wrong-role', message: 'Credential does not permit this role' })
+          socket.close()
+          return
+        }
+        client.deviceId = record.id
+        if (msg.role === 'action-server') {
+          client.role = 'action-server'
+          devices.touch(record.id, client.address)
           let progress = syncProgress.get(socket)
           if (!progress) {
             progress = {
@@ -347,20 +483,12 @@ export function startGateway(port: number, options: GatewayOptions) {
         router.disconnect(socket)
         nodes.remove(socket)
         client.role = msg.role
-        if (msg.role === 'controller' && msg.screenId) client.viewedScreenId = msg.screenId
+        devices.touch(record.id, client.address)
+        if (msg.role === 'remote' && msg.screenId && filtered(client).screens[msg.screenId])
+          client.viewedScreenId = msg.screenId
 
-        const isLocalEditor = msg.role === 'editor' && fromLoopback
-        const cachedState = msg.role === 'controller' ? actionState.snapshot() : undefined
-        send(socket, {
-          type: 'snapshot',
-          protocolVersion: PROTOCOL_VERSION,
-          state: store.getState(),
-          ...(msg.role === 'editor' ? { catalogs: nodes.catalogs(), nodes: nodes.infos() } : {}),
-          // The connect page needs the token to build the URL it advertises.
-          ...(isLocalEditor ? { pairingToken: pairing.value } : {}),
-          // Absent, not empty, when no node is connected to produce any.
-          ...(cachedState ? { actionState: cachedState } : {}),
-        })
+        snapshot(client)
+        if (msg.role === 'editor') send(socket, pairing.mode)
         if (client.viewedScreenId) actionState.recompute()
         return
       }
@@ -375,7 +503,7 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'action-result') {
-        if (client.role === 'node') router.result(socket, msg)
+        if (client.role === 'action-server') router.result(socket, msg)
         else
           sendError(socket, {
             code: 'invalid-message',
@@ -385,7 +513,7 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'action-state') {
-        if (client.role === 'node') actionState.ingest(socket, msg.states)
+        if (client.role === 'action-server') actionState.ingest(socket, msg.states)
         else
           sendError(socket, {
             code: 'invalid-message',
@@ -394,7 +522,7 @@ export function startGateway(port: number, options: GatewayOptions) {
         return
       }
 
-      if (client.role === 'node') {
+      if (client.role === 'action-server') {
         sendError(socket, {
           code: 'invalid-message',
           message: 'node message is not supported',
@@ -403,12 +531,12 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'install-plugin') {
-        if (!fromLoopback || client.role !== 'editor') {
+        if (client.role !== 'editor') {
           send(socket, {
             type: 'action-result',
             requestId: msg.requestId,
             ok: false,
-            error: { code: 'forbidden', message: 'Local editor required' },
+            error: { code: 'forbidden', message: 'Editor required' },
           })
           return
         }
@@ -438,10 +566,10 @@ export function startGateway(port: number, options: GatewayOptions) {
         return
       }
       if (msg.type === 'plugin-secrets') {
-        if (!fromLoopback || client.role !== 'editor') {
+        if (client.role !== 'editor') {
           sendError(socket, {
             code: 'forbidden',
-            message: 'Local editor required',
+            message: 'Editor required',
           })
           return
         }
@@ -469,6 +597,10 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'macro-trigger') {
+        if (client.role === 'remote' && !filtered(client).macros[msg.macroId]) {
+          sendError(socket, { code: 'forbidden', message: 'Macro is outside allowed screens' }, msg.requestId)
+          return
+        }
         const macro: Macro | undefined = store.getState().macros[msg.macroId]
         if (!macro) {
           console.warn('Received macro trigger for unknown macro ID', msg.macroId)
@@ -479,41 +611,45 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'view-screen') {
+        if (client.role === 'remote' && msg.screenId !== null && !filtered(client).screens[msg.screenId]) {
+          sendError(socket, { code: 'forbidden', message: 'Screen is not allowed' })
+          return
+        }
         client.viewedScreenId = msg.screenId
         actionState.recompute()
         return
       }
 
-      if (msg.type === 'regenerate-token') {
-        if (!fromLoopback || client.role !== 'editor') {
-          sendError(socket, {
-            code: 'invalid-message',
-            message: 'regenerate-token is only accepted from an editor on this computer',
-          })
+      if (
+        msg.type === 'pair-heartbeat' ||
+        msg.type === 'resume-pairing' ||
+        msg.type === 'pair-decision' ||
+        msg.type === 'create-enrollment-token' ||
+        msg.type === 'update-device' ||
+        msg.type === 'revoke-device' ||
+        msg.type === 'quit'
+      ) {
+        if (client.role !== 'editor') {
+          sendError(socket, { code: 'forbidden', message: 'Editor required' })
           return
         }
-        const token = pairing.regenerate()
-        dropRemoteClients()
-        // Local editors get the new token so the connect page can redraw its QR
-        // without reconnecting.
-        for (const { socket: peer, role, fromLoopback: local } of clients.values()) {
-          if (role === 'editor' && local) send(peer, { type: 'pairing-token', token })
-        }
+        if (msg.type === 'pair-heartbeat') pairing.heartbeat(socket)
+        else if (msg.type === 'resume-pairing') pairing.resume()
+        else if (msg.type === 'pair-decision') pairing.decide(msg.requestId, msg.accept)
+        else if (msg.type === 'create-enrollment-token')
+          send(socket, { type: 'enrollment-token', ...pairing.mintEnrollmentToken(msg.label) })
+        else if (msg.type === 'update-device') devices.update(msg.id, msg)
+        else if (msg.type === 'revoke-device') devices.revoke(msg.id)
+        else options.onQuit?.()
         return
       }
 
-      if (COMMAND_TYPES.has(msg.type)) {
-        if (
-          (msg.type === 'update-plugin' || msg.type === 'delete-plugin') &&
-          (!fromLoopback || client.role !== 'editor')
-        ) {
-          sendError(socket, {
-            code: 'forbidden',
-            message: 'Local editor required',
-          })
+      if (COMMAND_TYPES.has(msg.type as StateCommand['type'])) {
+        if (client.role !== 'editor') {
+          sendError(socket, { code: 'forbidden', message: 'Editor required' })
           return
         }
-        const result = store.applyCommand(msg)
+        const result = store.applyCommand(msg as StateCommand)
         if (isProtocolError(result)) {
           console.warn('Command rejected:', result.message)
           sendError(socket, result)
@@ -530,12 +666,15 @@ export function startGateway(port: number, options: GatewayOptions) {
     })
 
     socket.on('close', () => {
+      pairing.cancel(socket)
+      pairing.dropHeartbeat(socket)
       router.disconnect(socket)
       nodePlugins.delete(socket)
       syncProgress.delete(socket)
       nodes.remove(socket)
       clients.delete(socket)
-      if (client.role === 'controller' && client.viewedScreenId) actionState.recompute()
+      if (client.deviceId) devices.touch(client.deviceId, client.address)
+      if (client.role === 'remote' && client.viewedScreenId) actionState.recompute()
       console.log('WebSocket client disconnected')
     })
   })

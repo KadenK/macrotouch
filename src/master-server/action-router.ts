@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto'
 import type { ActionResult, ListOptions, ProtocolError, RunAction, TestPlugin } from '../../packages/shared/protocol'
 import type { Macro } from '../../packages/shared/types'
 import { isRunnable } from '../../packages/shared/types/plugin'
-import type { NodeRegistry, NodeSocket } from './node-registry'
+import type { ActionServerRegistry, NodeSocket } from './action-server-registry'
 
 type Pending = { client: NodeSocket; node: NodeSocket; requestId: string; timer: ReturnType<typeof setTimeout> }
 
 export class ActionRouter {
   private pending = new Map<string, Pending>()
 
-  constructor(private readonly nodes: NodeRegistry) {}
+  constructor(private readonly nodes: ActionServerRegistry) {}
 
   trigger(macro: Macro, requestId: string, client: NodeSocket, value?: ActionStateValue): void {
     if (!macro.actionId) return

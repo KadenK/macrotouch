@@ -3,7 +3,7 @@ import type { ProtocolError } from './errors';
 /** Correlates a request with the result that answers it. */
 export type RequestId = string;
 /**
- * Controller to master: the user tapped a macro.
+ * Remote or editor to master: the user tapped a macro.
  *
  * Distinct from {@link RunAction}. This names a *macro*, and the master decides
  * which action that is and which node should run it.
@@ -49,7 +49,7 @@ export type ActionResult = {
     error: ProtocolError;
 });
 /**
- * Controller to master: this screen is now in view.
+ * Remote or editor to master: this screen is now in view.
  *
  * The master uses it to work out which actions need watching. Sent again after
  * every snapshot, since a reconnect wipes the master's record.
@@ -70,10 +70,10 @@ export interface WatchActions {
     actions: WatchedAction[];
 }
 /**
- * Node to master, then master to the controllers watching.
+ * Action server to master, then master to the remotes watching.
  *
  * Only readings that changed, or that were just added to the watched set. The
- * master forwards every reading to every controller.
+ * master forwards every reading to every remote.
  */
 export interface ActionStateMessage {
     type: 'action-state';

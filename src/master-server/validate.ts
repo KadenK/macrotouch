@@ -1,7 +1,6 @@
 import type {
   ClientToMasterMessage,
-  DesktopToMasterMessage,
-  NodeToMasterMessage,
+  ActionServerToMasterMessage,
   ProtocolError,
   StateCommand,
 } from '../../packages/shared/protocol'
@@ -143,9 +142,7 @@ function validateCommand(m: Record<string, unknown>): StateCommand | ProtocolErr
   }
 }
 
-export function parseClientMessage(
-  raw: string,
-): ClientToMasterMessage | NodeToMasterMessage | DesktopToMasterMessage | ProtocolError {
+export function parseClientMessage(raw: string): ClientToMasterMessage | ActionServerToMasterMessage | ProtocolError {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
@@ -159,19 +156,17 @@ export function parseClientMessage(
   switch (parsed.type) {
     case 'hello': {
       if (typeof parsed.protocolVersion !== 'number') return fail('hello requires a numeric protocolVersion')
-      if (parsed.token !== undefined && !isStr(parsed.token)) {
-        return fail('hello token must be a string when present')
-      }
       const role = parsed.role
-      if (role !== 'editor' && role !== 'controller' && role !== 'node') {
-        return fail(`hello role must be editor, controller or node, got ${String(role)}`)
+      if (role !== 'editor' && role !== 'remote' && role !== 'action-server') {
+        return fail(`hello role must be editor, remote or action-server, got ${String(role)}`)
       }
-      if (role === 'node') {
+      if (role === 'action-server') {
         if (
           (parsed.local !== undefined && typeof parsed.local !== 'boolean') ||
           (parsed.plugins !== undefined &&
             (!Array.isArray(parsed.plugins) ||
               !parsed.plugins.every((p: unknown) => isObj(p) && isStr(p.id) && isStr(p.sha256)))) ||
+          !isStr(parsed.secret) ||
           !isStr(parsed.nodeId) ||
           !isStr(parsed.label) ||
           !isStr(parsed.platform) ||
@@ -181,10 +176,10 @@ export function parseClientMessage(
         ) {
           return fail('node hello requires nodeId, label, platform and catalog.groups')
         }
-        return parsed as unknown as NodeToMasterMessage
+        return parsed as unknown as ActionServerToMasterMessage
       }
-      if (role === 'controller' && parsed.screenId !== undefined && !isStr(parsed.screenId)) {
-        return fail('controller hello screenId must be a string when present')
+      if (role === 'remote' && parsed.screenId !== undefined && !isStr(parsed.screenId)) {
+        return fail('remote hello screenId must be a string when present')
       }
       return parsed as unknown as ClientToMasterMessage
     }
@@ -214,22 +209,62 @@ export function parseClientMessage(
       if (!isStr(parsed.requestId) || !isStr(parsed.pluginId) || (parsed.nodeId !== undefined && !isStr(parsed.nodeId)))
         return fail('Invalid test-plugin')
       return parsed as unknown as ClientToMasterMessage
+    case 'claim':
+      if (!isStr(parsed.code)) return fail('Invalid claim')
+      break
+    case 'pair-request':
+      if (!['editor', 'remote'].includes(String(parsed.role)) || !isStr(parsed.label) || parsed.label.length > 100)
+        return fail('Invalid pair-request')
+      break
+    case 'pair-answer':
+      if (!isStr(parsed.requestId) || !Number.isInteger(parsed.choice)) return fail('Invalid pair-answer')
+      break
+    case 'enroll':
+      if (!isStr(parsed.token) || !isStr(parsed.nodeId) || !isStr(parsed.label)) return fail('Invalid enroll')
+      break
+    case 'pair-decision':
+      if (!isStr(parsed.requestId) || typeof parsed.accept !== 'boolean') return fail('Invalid pair-decision')
+      break
+    case 'create-enrollment-token':
+      if (parsed.label !== undefined && !isStr(parsed.label)) return fail('Invalid label')
+      break
+    case 'update-device': {
+      if (!isStr(parsed.id) || (parsed.name !== undefined && (!isStr(parsed.name) || parsed.name.length > 100)))
+        return fail('Invalid update-device')
+      const settings = parsed.settings
+      if (
+        settings !== undefined &&
+        (!isObj(settings) ||
+          Object.entries(settings).some(([key, value]) => {
+            if (value === null)
+              return !['defaultScreenId', 'keepAwake', 'orientation', 'allowedScreenIds'].includes(key)
+            if (key === 'defaultScreenId') return !isStr(value)
+            if (key === 'keepAwake') return typeof value !== 'boolean'
+            if (key === 'orientation') return !['any', 'portrait', 'landscape'].includes(String(value))
+            if (key === 'allowedScreenIds') return !Array.isArray(value) || !value.every(isStr)
+            return true
+          }))
+      )
+        return fail('Invalid device settings')
+      break
+    }
+    case 'revoke-device':
+      if (!isStr(parsed.id)) return fail('Invalid revoke-device')
+      break
     case 'quit':
-      return parsed as unknown as DesktopToMasterMessage
-    case 'regenerate-token':
-      // No fields of its own. The gateway still checks that it came from an
-      // editor on this computer.
-      return parsed as unknown as ClientToMasterMessage
+    case 'pair-heartbeat':
+    case 'resume-pairing':
+      break
     case 'action-result':
       if (!isStr(parsed.requestId) || typeof parsed.ok !== 'boolean') {
         return fail('action-result requires requestId and ok')
       }
-      return parsed as unknown as NodeToMasterMessage
+      return parsed as unknown as ActionServerToMasterMessage
     case 'action-state':
       if (!Array.isArray(parsed.states) || !parsed.states.every((e) => isObj(e) && isStr(e.key))) {
         return fail('action-state requires states, each with a key')
       }
-      return parsed as unknown as NodeToMasterMessage
+      return parsed as unknown as ActionServerToMasterMessage
     case 'macro-trigger':
       if (!isStr(parsed.requestId)) return fail('macro-trigger requires requestId')
       if (!isStr(parsed.macroId)) return fail('macro-trigger requires macroId')
@@ -248,4 +283,5 @@ export function parseClientMessage(
     default:
       return validateCommand(parsed) as ClientToMasterMessage | ProtocolError
   }
+  return parsed as unknown as ClientToMasterMessage | ActionServerToMasterMessage
 }

@@ -1,6 +1,3 @@
-import { useRuntimeConfig } from '#app'
-import { usePairingToken, withToken } from './usePairingToken'
-import { HTTP_PORT } from '~~/packages/shared/websocket'
 import {
   IMAGE_LIMITS,
   macroImageOriginalUrl,
@@ -26,26 +23,9 @@ export interface UploadedImage {
   animated: boolean
 }
 
-/** Where the master serves HTTP. In dev the UI comes from another port, so this is not always our own origin. */
-let cachedOrigin: string | undefined
-export function masterOrigin(): string {
-  if (cachedOrigin) return cachedOrigin
-  if (typeof window === 'undefined') return ''
-  let host = ''
-  let port: number = HTTP_PORT
-  try {
-    const config = useRuntimeConfig().public
-    host = (config.masterHost as string) || ''
-    port = Number(config.masterHttpPort) || HTTP_PORT
-  } catch {
-    // Outside a Nuxt context (a custom element callback): the defaults.
-  }
-  return (cachedOrigin = `${window.location.protocol}//${host || window.location.hostname}:${port}`)
-}
-
-/** Absolute URL of a baked image, for `<img>`. Open to everyone, so it needs no token. */
+/** URL of a baked image, for `<img>`. Same-origin: the device cookie authorises it. */
 export function bakedImageSrc(id: string, image: Pick<IconImage, 'rev' | 'ext'>): string {
-  return masterOrigin() + macroImageUrl(id, image.rev, image.ext)
+  return macroImageUrl(id, image.rev, image.ext)
 }
 
 /** The src for a macro's custom image, or undefined when its icon is not one. For faces, plugin faces included. */
@@ -53,10 +33,9 @@ export function macroImageSrc(icon: Icon | undefined): string | undefined {
   return icon?.source === 'IMAGE' && icon.image ? bakedImageSrc(icon.value, icon.image) : undefined
 }
 
-/** Absolute URL of the original, editors only: remotes add their pairing token, the host is exempt. */
+/** URL of the original, editors only. */
 export function originalImageSrc(id: string): string {
-  const { clientToken } = usePairingToken()
-  return withToken(masterOrigin() + macroImageOriginalUrl(id), clientToken.value)
+  return macroImageOriginalUrl(id)
 }
 
 /** A friendly message when `file` would be refused anyway, otherwise undefined. */
@@ -95,20 +74,15 @@ async function failure(response: Response): Promise<Error> {
   return new Error(message.slice(0, 200) || fallback[response.status] || `Upload failed (${response.status}).`)
 }
 
-function authHeaders(): Record<string, string> {
-  const { clientToken } = usePairingToken()
-  return clientToken.value ? { 'x-pairing-token': clientToken.value } : {}
-}
-
 /** Upload an image file. Throws an Error with a message fit to show the user. */
 export async function uploadMacroImage(file: File): Promise<UploadedImage> {
   const problem = checkImageFile(file)
   if (problem) throw new Error(problem)
   let response: Response
   try {
-    response = await fetch(`${masterOrigin()}/api/macro-image`, {
+    response = await fetch(`/api/macro-image`, {
       method: 'POST',
-      headers: { 'Content-Type': file.type, ...authHeaders() },
+      headers: { 'Content-Type': file.type },
       body: file,
     })
   } catch {
@@ -127,9 +101,9 @@ export async function bakeMacroImage(
 ): Promise<IconImage> {
   let response: Response
   try {
-    response = await fetch(`${masterOrigin()}/api/macro-image/${encodeURIComponent(id)}/bake`, {
+    response = await fetch(`/api/macro-image/${encodeURIComponent(id)}/bake`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ span, crop }),
     })
   } catch {

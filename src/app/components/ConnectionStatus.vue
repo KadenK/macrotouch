@@ -23,7 +23,7 @@ import { useWebSocket } from '~/composables/useWebSocket'
  * every page load would be noise. It appears once a retry is pending, which is
  * the first moment the displayed state can actually be stale.
  *
- * A refused pairing token is left out: NotPaired already covers the screen with
+ * A refused device is left out: NotPaired already covers the screen with
  * the reason and what to do about it, and a banner underneath would say the
  * same thing twice.
  */
@@ -34,8 +34,11 @@ defineProps<{
 
 const { status, fatalError } = useWebSocket()
 
+// The codes NotPaired shows a full-page message for.
+const NOT_PAIRED_CODES = new Set(['not-paired', 'revoked', 'bad-origin', 'wrong-role'])
+
 const message = computed(() => {
-  if (fatalError.value?.code === 'invalid-token') return ''
+  if (fatalError.value && NOT_PAIRED_CODES.has(fatalError.value.code)) return ''
   if (status.value === 'offline') {
     return fatalError.value ? `Disconnected: ${fatalError.value.message}` : 'Disconnected from Server.'
   }

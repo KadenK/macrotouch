@@ -1,5 +1,9 @@
 // An isolated gateway for protocol checks that need to control the only node.
 import { startGateway } from './gateway'
-import { PairingToken } from './pairing'
+import { PairingService } from './pairing'
+import { DeviceStore } from './devices'
+import { resolveDataRoot } from './state-file'
 
-startGateway(Number(process.env.WS_PORT), { pairing: new PairingToken() })
+const root = resolveDataRoot()
+const devices = new DeviceStore(root)
+startGateway(Number(process.env.WS_PORT), { devices, pairing: new PairingService(devices, root) })

@@ -28,10 +28,10 @@ of the server into Master Server / Action Server / Electron App.
 
 | Thing | Value | Notes |
 | --- | --- | --- |
-| Web apps | port `4321` | Served by the master server (`.out/master`); in dev, `nuxt dev` binds `4321` and the master's HTTP API moves to `4323`. Electron probes `/api/ip` and starts the master if nothing answers |
+| Web apps | port `4321` | Served by the master server (`.out/master`); in dev, `nuxt dev` binds `4321` and the master's HTTP API moves to `4323`. Electron probes `/api/health` and starts the master if nothing answers |
 | WebSocket server | port `4322` | overridable via `WS_PORT` / `NUXT_WS_PORT` |
 | State file | `~/.macroTouch/state.json` | overridable via `MACROTOUCH_DATA_DIR`, else `XDG_DATA_HOME` |
-| Pairing token | `~/.macroTouch/pairing.json` | same directory as the state file. Minted on first run by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement) |
+| Setup code | `bootstrap.json` in the data directory | Written with the printed setup code, deleted once the install is claimed. See PA-20 |
 | Launch modes | `pnpm dev` (browser only, starts Nuxt and the master), `pnpm dev:electron`, `pnpm electron:preview`, packaged `pnpm dist` | Several items behave differently with and without the Electron shell — each says which |
 
 A full baseline needs **two passes**: once against an existing `state.json`, and once with
@@ -116,11 +116,9 @@ cause the desktop editor's browser context to attempt the action. Only the host 
 
 **SY-09 — A refusal stops the retry loop.** Point a client at a master speaking a different
 protocol version. The client receives `unsupported-protocol-version`, stops retrying, and shows the
-reason instead of reconnecting in a loop. Added by
+reason instead of reconnecting in a loop. The same holds for `not-paired`, `revoked`, `bad-origin` and
+`wrong-role` (PA-42). Added by
 [MAC-48](https://linear.app/macrotouch/issue/MAC-48/websocket-reconnect).
-[MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement)
-put `invalid-token` on the same path, so a phone holding a stale token stops and shows the reason
-rather than retrying against a master that will keep refusing it.
 
 **SY-10 — Edits made while disconnected are lost.** ⚠ Stop the master, edit a macro in the editor,
 then let the client reconnect. The edit never reached the master, and the snapshot that arrives on
@@ -240,43 +238,41 @@ macro sizes — a 1x1 cell is where the ellipsis shows first.
 
 ## E. Pairing and device access (`PA`)
 
-**PA-01 — Connect page lists interfaces.** `/connect` lists every non-internal IPv4 interface, with
-Ethernet first, then Wi-Fi, then others. The first is badged **Primary**.
+The wire-level gates in this section (origin, role, claim, pairing and refusals) are also covered automatically by `scripts/protocol-check.mjs --spawn`. The steps below cover what needs a real browser and a real phone.
+
+**PA-01 — Pairing panel lists interfaces.** On `/editor/devices`, **Pair a device** opens a panel that lists every non-internal IPv4 interface, with
+Ethernet first, then Wi-Fi, then others. The first is badged **Primary**. Only an editor can open it (PA-30).
 ⚠ The sort matches interface names against Linux/Windows naming (`eth`, `enp`, `wlan`, `wlp`, …).
 macOS names its interfaces `en0`/`en1`, which match neither list, so on macOS every interface sorts
 as "other" and the ordering is just enumeration order. The **Primary** badge is therefore not
 meaningful on macOS.
 
-**PA-02 — No network.** With all LAN interfaces down, the page shows `No private LAN IPv4 addresses
+**PA-02 — No network.** With all LAN interfaces down, the pairing panel shows `No private LAN IPv4 addresses
 found.` rather than an error or an empty list.
 
-**PA-03 — API failure.** If the interface lookup fails, the page shows `Could not detect local
+**PA-03 — API failure.** If the interface lookup fails, the pairing panel shows `Could not detect local
 network interfaces.`
 
-**PA-04 — URL shape.** Each listed URL is
-`http://<interface ip>:<port of the current page>/screen?token=<the pairing token>`.
-~~Each listed URL is `http://<interface ip>:<port of the current page>/screen`.~~ Changed by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone):
-the token is what a phone is missing, and the URL is the only thing it is handed.
-~~Each listed URL is `http://<interface ip>:<port of the current page>/`.~~ Changed by [MAC-39](https://linear.app/macrotouch/issue/MAC-39/extract-master-into-a-standalone-process-no-behavior-change): with
-the redirect gone, the connect page points phones straight at the runtime.
+**PA-04 — URL shape.** Each listed URL is `http://<interface ip>:<port of the current page>/`. It
+carries no token. The URL opens `/`, which asks the device what it is (PA-19).
 
 **PA-05 — QR code for the selected interface.** The selected card renders a QR code; others don't.
-Clicking a different card moves the QR to it.
+Clicking a different card moves the QR to it. The QR encodes the same URL as the card.
 
-**PA-06 — Pair by typing the URL.** Type the listed URL into a phone browser on the same LAN,
+~~**PA-06 — Pair by typing the URL.** Type the listed URL into a phone browser on the same LAN,
 query string and all. The phone lands on the runtime screen showing the current layout, with no
-further step. ~~Type the listed URL into a phone browser on the same LAN, with
-`?token=<the token from pairing.json>` appended.~~ Changed by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone): the advertised URL now carries
-the token, so there is nothing left to append by hand.
+further step. Type the listed URL into a phone browser on the same LAN, with
+`?token=<the token from pairing.json>` appended. Changed by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone): the advertised URL now carries
+the token, so there is nothing left to append by hand.~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-19.
 
-**PA-07 — Pair by scanning the QR.** Scan the QR code with the phone camera. Same result as PA-06 —
-this is the path the milestone is judged on, and it should take no step beyond the scan.
+~~**PA-07 — Pair by scanning the QR.** Scan the QR code with the phone camera. Same result as PA-06 —
+this is the path the milestone is judged on, and it should take no step beyond the scan.~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-19.
 
-**PA-08 — The editor is not reachable from another device.** From the phone, request `/`, `/home`,
+~~**PA-08 — The editor is not reachable from another device.** From the phone, request `/`, `/home`,
 `/settings` and `/connect` with no token. Each returns **401** and the page reads "This device is
 not paired". With a valid `?token=`, each loads.
-~~From the phone, request `/`, `/home`, `/settings` and `/connect`. All redirect (302) to
-`/screen`. The editor and settings are not reachable from a remote device.~~ Changed by
+From the phone, request `/`, `/home`, `/settings` and `/connect`. All redirect (302) to
+`/screen`. The editor and settings are not reachable from a remote device. Changed by
 [MAC-39](https://linear.app/macrotouch/issue/MAC-39/extract-master-into-a-standalone-process-no-behavior-change):
 `server/middleware/ipRedirect.ts` was removed and role routing moved to the URL the client is
 given, rather than a server-side check of its IP. The master then served every route to every
@@ -288,58 +284,172 @@ Note the boundary is now the token, not the role: a device holding a valid token
 ⚠ Check this against a built master (`pnpm build && pnpm start:master`, or a packaged app).
 Under `pnpm dev` the pages come from `nuxt dev` on 4321 while the master's HTTP sits on 4323, so
 nothing gates them and every route loads from any device. The websocket gate (PA-13) applies in
-every mode; only the page gate is absent in dev.
+every mode; only the page gate is absent in dev.~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-30.
 
-**PA-09 — Local requests reach the editor.** On the host, `/settings` and `/connect` load
-normally. ~~`/` redirects to `/home`.~~ Changed by [MAC-39](https://linear.app/macrotouch/issue/MAC-39/extract-master-into-a-standalone-process-no-behavior-change): the IP-based redirect was replaced with a
+~~**PA-09 — Local requests reach the editor.** On the host, `/settings` and `/connect` load
+normally. `/` redirects to `/home`. Changed by [MAC-39](https://linear.app/macrotouch/issue/MAC-39/extract-master-into-a-standalone-process-no-behavior-change): the IP-based redirect was replaced with a
 chooser page at `/` ("What is this device?") offering **Editor** and **Controller**. Both links
-still reach their page.
+still reach their page.~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-31.
 
 **PA-10 — Phone reflects live edits.** With the phone connected, add a macro on the host. It appears
 on the phone without a reload.
 
-**PA-11 — The token is minted on first run.** Start the master against an empty data directory.
+~~**PA-11 — The token is minted on first run.** Start the master against an empty data directory.
 `pairing.json` appears beside `state.json`, readable only by the owner, holding one random token.
 Restart: the same token is still there. The token never appears in `state.json`, which is sent to
-every client in full. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).
+every client in full. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-20.
 
-**PA-12 — Local clients never need the token.** On the host, `/home`, `/screen` and `/connect` all
+~~**PA-12 — Local clients never need the token.** On the host, `/home`, `/screen` and `/connect` all
 load with no query parameter, and the desktop app connects as before. This is decided by the real
 socket address, not by a header — a remote request claiming `X-Forwarded-For: 127.0.0.1` is still
-refused. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).
+refused. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-31.
 
-**PA-13 — A stale token is refused and does not retry.** Point a phone at
+~~**PA-13 — A stale token is refused and does not retry.** Point a phone at
 `/screen?token=<wrong>`. The page is refused with 401. A client that gets as far as the websocket
 with a bad token receives `invalid-token`, is disconnected, receives no state, and stops retrying
-(SY-09). Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).
+(SY-09). Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-42.
 
-**PA-14 — Regenerating the token drops paired devices.** With a phone connected, have a local
+~~**PA-14 — Regenerating the token drops paired devices.** With a phone connected, have a local
 editor send `regenerate-token`. `pairing.json` changes, the phone is disconnected, and its old
 token is refused on the next attempt. Local clients stay connected throughout, and a remote client
 cannot trigger the regeneration. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement); driven from **Settings → Pairing → Regenerate**
 since [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone), which also confirms it on the page once the master hands back the new token.
-~~⚠ There is no UI for this yet.~~ Exercised by `pnpm test:protocol`.
+⚠ There is no UI for this yet. Exercised by `pnpm test:protocol`.~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-41.
 
-**PA-15 — Page assets stay open.** A remote request for a bundled script or stylesheet succeeds
+~~**PA-15 — Page assets stay open.** A remote request for a bundled script or stylesheet succeeds
 without a token; only pages (`/screen`, `/home`, anything with no extension or ending `.html`) are
 gated. The token travels in the page URL, and an asset reveals nothing beyond the bundle a paired
-client already downloads. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).
+client already downloads. Added by [MAC-31](https://linear.app/macrotouch/issue/MAC-31/server-pairing-token-and-websockethttp-enforcement).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-30.
 
-**PA-16 — The phone keeps its token.** After pairing, the token is in this device's local storage
+~~**PA-16 — The phone keeps its token.** After pairing, the token is in this device's local storage
 and stays on the URL as the app navigates, so a reload or a move between routes does not land on a
 refusal. Scanning a newer QR code replaces what is stored rather than being ignored — that is how a
-phone re-pairs after PA-14. Added by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone).
+phone re-pairs after PA-14. Added by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-32.
 
-**PA-17 — The refusal says what to do about it.** A phone whose token the master rejects covers the
+~~**PA-17 — The refusal says what to do about it.** A phone whose token the master rejects covers the
 screen with "This device is not paired" and points at the Connect page, rather than leaving a stale
 layout that looks live but does nothing. It names the two cases differently: a token that went
 stale (PA-14) and a device that arrived with none. The reconnect banner (SY-09) is suppressed
-underneath it, so the reason is given once. Added by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone).
+underneath it, so the reason is given once. Added by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-42.
 
-**PA-18 — The Regenerate button is local-only.** **Settings → Pairing** appears on the host editor
+~~**PA-18 — The Regenerate button is local-only.** **Settings → Pairing** appears on the host editor
 and on no other client, since the master tells only a local editor the token and accepts
 `regenerate-token` from nowhere else. A paired phone that opens `/settings` sees the rest of the
-page with no Pairing section. Added by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone).
+page with no Pairing section. Added by [MAC-32](https://linear.app/macrotouch/issue/MAC-32/client-token-in-connect-page-qrurl-and-token-handling-on-the-phone).~~ Removed by the per-device auth rework (`docs/auth-rework-plan.md`): see PA-30.
+
+**PA-19 — Phone opens the URL.** Type the listed URL into a phone browser on the same LAN, or scan the
+QR code. The phone lands on `/`, which shows the "What is this device?" chooser with **Remote** and
+**Editor**. If the master is not yet claimed, `/` shows the setup code entry instead (PA-20). No token
+or extra step is needed.
+
+**PA-20 — First-run claim.** Start the master against an empty data directory. The setup code, shown
+as `XXXX-XXXX`, is printed to the console and written to `bootstrap.json` in the data directory, which
+is readable only by the owner. Open `/` in a browser, enter the code and submit. Expected: the browser
+becomes the first editor and lands on `/editor`. `bootstrap.json` is deleted.
+
+**PA-21 — Setup code is case-insensitive.** Enter the code in lower case, with or without the dash.
+Expected: it is accepted the same as the printed form.
+
+**PA-22 — Five wrong tries mint a new code.** On `/`, enter a wrong setup code five times. Expected:
+after the fifth wrong try, a new code is printed to the console and written to `bootstrap.json`, and
+the old code no longer works. The new code claims the install as in PA-20.
+
+**PA-23 — Electron claims by itself.** On a fresh install, launch the Electron app. Expected: it reads
+`bootstrap.json`, claims the install and opens `/editor` with no typing. If the install is already
+claimed and Electron has no cookie, it pairs as an editor like any browser (PA-29).
+
+**PA-24 — Pair a phone as a remote.** On the host, open Devices, press **Pair a device** and leave the panel open. Its heartbeat
+turns pairing mode on. On the phone, open `/` and pick **Remote**. Expected: a popup on the editor
+shows the role, label, IP and user agent of the phone. Confirm it. The editor then shows a two-digit
+number, and the phone shows five choices. Tap the matching choice. The phone is paired and lands on
+`/remote` with the layout.
+
+**PA-25 — Editor requests carry a stronger warning.** Repeat PA-24 with the phone picking **Editor**.
+Expected: the popup for an editor request shows a stronger warning that the device will be able to do
+everything an editor can, including plugins and their secrets. The rest of the flow is the same.
+
+**PA-26 — One attempt only.** During PA-24, tap a wrong number on the phone. Expected: pairing ends at
+once and the phone shows that pairing failed. Repeat with **Reject** on the editor. Expected: pairing
+ends at once. In both cases the phone must start a new request.
+
+**PA-27 — Pairing closed, busy and expired.** With no editor's pairing panel open, a phone's request is
+refused with `pairing-closed`. While one request is pending, another phone's request is refused with
+`pairing-busy`. A request that is not answered within 60 s expires (`pair-expired`), and the phone must
+start again.
+
+**PA-28 — Pairing mode is capped at 10 minutes.** With the pairing panel open, pairing mode stays on. After
+10 minutes it turns off even though the panel is still open, and heartbeats do not turn it back on.
+Press **Resume pairing** to open a new 10-minute window. Pressing **Stop pairing** or leaving the page turns pairing off once its
+heartbeat is 20 s old. Opening the panel again starts a fresh window. A request already on screen can still be
+answered after the panel closes.
+
+**PA-29 — Pair a second editor.** On an unpaired browser, open `/` and pick **Editor**. Expected: the
+editor request is approved on an editor's pairing panel with the stronger warning (PA-25). After the number
+match (PA-24), the new browser lands on `/editor` and can open Settings and Devices.
+
+**PA-30 — Route gates.** Expected for each device type:
+- `/` sends a paired editor to `/editor` and a paired remote to `/remote`. An unpaired device stays on `/`.
+- `/editor`, `/editor/settings` and `/editor/devices` load for an editor only. Anyone else
+  is sent to `/`.
+- `/remote` loads for a remote or an editor. Anyone else is sent to `/`.
+- Any other path, such as `/home` or `/settings`, is sent to `/`.
+- `/pair` loads for anyone.
+- `/api/ip` returns the interface list for an editor and is refused for anyone else.
+- `/api/health` and the bundled assets load for any device, paired or not.
+
+**PA-31 — No trust by address.** Every device needs a cookie, including the master's own computer. On the
+host, open `/editor` in a fresh browser profile. Expected: it is sent to `/`. A remote request that claims
+`X-Forwarded-For: 127.0.0.1` or a LAN address gets no access without a cookie.
+
+**PA-32 — Device cookie.** After pairing, check the `mt_device` cookie in devtools. Expected: `HttpOnly`
+is set, `SameSite=Lax` is set, and the expiry is about 400 days away. `Secure` is set only when the
+request arrives with `x-forwarded-proto: https`. Load any authenticated page and the expiry is set again,
+so the cookie is refreshed on use. Page scripts cannot read the cookie (`document.cookie` does not show it).
+
+**PA-33 — Foreign Origin is refused.** Open a websocket from a page whose Origin hostname differs from the
+`Host` header's hostname. Expected: the socket receives `bad-origin` and is closed. Only the hostname is
+compared, so the same host on another port is accepted.
+
+**PA-34 — A remote cannot connect as an editor.** A paired remote that sends an editor `hello` is refused
+with `wrong-role`, and the socket closes. The remote keeps working as a remote.
+
+**PA-35 — Devices page: grouping, name and default screen.** `/editor/devices` has a tab each for
+**Remotes**, **Editors** and **Action servers**, each with its count, and opens on **Remotes**. Rename a remote and set its default
+screen. Expected: the new name shows on every editor's Devices page at once, and the remote opens on its
+default screen.
+
+**PA-36 — Keep awake and orientation.** On a remote, turn on **Keep awake**. Expected: the screen stays on.
+On HTTPS the Wake Lock API is used. Without it, a tiny muted looping video keeps the screen awake. Turning
+it off stops this. Set **Orientation** to `portrait` or `landscape`. Expected: where the browser allows a
+lock, the screen locks; otherwise the layout is rotated to match. `any` releases the lock.
+
+**PA-37 — Allowed screens are enforced by the master.** On a remote, allow only one screen. Expected: the
+remote receives only that screen in its state. A `view-screen` or `macro-trigger` for any other screen is
+refused by the master, even if the page is edited.
+
+**PA-38 — Revoke a device.** On the Devices page, revoke a paired remote. Expected: the remote's sockets
+close and it shows the "removed by an editor" screen. Its cookie no longer works, and it must pair again
+(PA-24) to come back. The device is gone from every editor's Devices page.
+
+**PA-39 — Add an action server.** On the Devices page, choose **Add action server**. Expected: an
+enrollment token is shown once, and it is valid for 15 minutes. Start the action server with
+`--enroll <token>` or `MACROTOUCH_ENROLL_TOKEN=<token>`. It enrolls and appears on the Devices page.
+Expected: the token works once only; a second use, or a use after 15 minutes, is refused.
+
+**PA-40 — The local action server enrolls itself.** Start the master. Expected: the launcher spawns the
+local action server with a fresh enrollment token, and it appears on the Devices page with no step. It
+keeps its saved secret across restarts. If it is revoked, it deletes its secret and stops, and it stays
+down until the master restarts.
+
+**PA-41 — CLI.** With the master running, `pnpm cli devices list` lists each device with its ID.
+`pnpm cli devices revoke <id>` revokes that device, as in PA-38. `pnpm cli enroll-token` prints an
+enrollment token, as in PA-39. `pnpm cli setup-code reset` prints a new setup code, and it works even
+when the install is claimed; use it to recover from a lockout. In a built master, the same commands run as
+`node .out/master/index.mjs cli <cmd…>`.
+
+**PA-42 — The refusal screen stops reconnecting.** A device refused with `not-paired`, `revoked`,
+`bad-origin` or `wrong-role` shows a refusal screen that gives the reason. It does not retry, and it does
+not show the "Reconnecting…" banner (SY-09). A `not-paired` device points the user to `/`.
 
 ---
 
@@ -491,7 +601,7 @@ non-ASCII text (e.g. `café ✓`) and multiple lines.
 size, and the two working toggles.
 
 **SE-02 — Save persists and navigates.** `Save` writes the settings, broadcasts them, and navigates
-to `/home`.
+to `/editor`.
 
 **SE-03 — Cancel.** ⚠ `Cancel` resets the form fields to the stored values but **stays on the
 Settings page** — it does not navigate away.
@@ -550,7 +660,7 @@ listening and AC-04 produces a real OS notification.~~ Removed by MAC-11: notifi
 go through Electron; AC-04 covers them.
 
 **EL-06 — Packaged build.** `pnpm dist` produces an artifact in `.out/electron/` that launches
-and passes ST-03, PA-06 and one action end to end.
+and passes ST-03, PA-19 and one action end to end.
 
 ---
 

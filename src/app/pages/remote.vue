@@ -1,6 +1,7 @@
 <template>
   <div
     class="screen-page"
+    :class="{ 'screen-page--rotated': rotated }"
     :style="{ backgroundColor: pageBackground }"
     @pointerdown="onSwipeStart"
     @pointermove="onSwipeMove"
@@ -11,12 +12,30 @@
     @click.capture="onCaptureClick"
   >
     <Screen v-if="currentScreenId" :screen-id="currentScreenId" :editable="false" />
-    <div v-else class="empty-state">No screens available.</div>
+    <div v-else class="empty-state">
+      {{ store.isReady ? 'No screens are shared with this device.' : 'Connecting to MacroTouch…' }}
+    </div>
 
     <template v-if="!settings.swipeToChangeScreens && screenList.length > 1">
       <button class="nav-arrow nav-arrow--left" @click.stop="cycleScreen(-1)">‹</button>
       <button class="nav-arrow nav-arrow--right" @click.stop="cycleScreen(1)">›</button>
     </template>
+
+    <!-- Keeps the display awake where the Wake Lock API is missing. Only loaded while needed. -->
+    <video
+      v-if="showWakeVideo"
+      ref="wakeVideo"
+      class="wake-video"
+      muted
+      playsinline
+      loop
+      autoplay
+      aria-hidden="true"
+      tabindex="-1"
+    >
+      <source src="/wake.webm" type="video/webm" />
+      <source src="/wake.mp4" type="video/mp4" />
+    </video>
 
     <transition name="toast-fade">
       <div v-if="toastMessage" class="toast" role="status">{{ toastMessage }}</div>
@@ -33,9 +52,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMacroStore } from '~/stores/macro'
+import { useDevicesStore } from '~/stores/devices'
 import Screen from '~/components/screen/screen.vue'
 import { colorToHex } from '~~/packages/shared/types'
 
@@ -45,6 +65,7 @@ definePageMeta({
 
 const store = useMacroStore()
 const { settings } = storeToRefs(store)
+const { device } = storeToRefs(useDevicesStore())
 
 /**
  * The desktop MacroPad window opens this page with `?desktop=1`.
@@ -58,6 +79,12 @@ const inDesktopWindow = computed(() => route.query.desktop === '1')
 
 const currentScreenId = ref('')
 const screenList = computed(() => store.getScreenList())
+
+/** This device's default screen when it may see it, otherwise the first one. The master already hides the rest. */
+const initialScreenId = () => {
+  const wanted = device.value?.settings.defaultScreenId
+  return screenList.value.find((s) => s.id === wanted)?.id ?? screenList.value[0]?.id ?? ''
+}
 const pageBackground = computed(() => {
   const screen = store.screens[currentScreenId.value]
   return screen ? colorToHex(screen.backgroundColor) : undefined
@@ -67,6 +94,12 @@ const toastMessage = ref('')
 const showFullscreenHint = ref(false)
 let toastTimeout: number | null = null
 let removeFullscreenChangeListener: (() => void) | null = null
+
+/**
+ * A swipe along the rotated layout's horizontal runs down the real screen, so
+ * map real movement onto what the user sees.
+ */
+const visualDelta = (dx: number, dy: number) => (rotated.value ? { x: dy, y: -dx } : { x: dx, y: dy })
 
 let swipeStartX = 0
 let swipeStartY = 0
@@ -141,8 +174,7 @@ const onSwipeMove = (event: TouchEvent | PointerEvent) => {
     moveY = event.clientY
   }
 
-  const deltaX = moveX - swipeStartX
-  const deltaY = moveY - swipeStartY
+  const { x: deltaX, y: deltaY } = visualDelta(moveX - swipeStartX, moveY - swipeStartY)
 
   if (Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY) * 1.5) {
     isSwiping.value = true
@@ -166,8 +198,7 @@ const onSwipeEnd = (event: TouchEvent | PointerEvent) => {
     endY = event.clientY
   }
 
-  const deltaX = endX - swipeStartX
-  const deltaY = endY - swipeStartY
+  const { x: deltaX, y: deltaY } = visualDelta(endX - swipeStartX, endY - swipeStartY)
   const deltaTime = Date.now() - swipeStartTime
 
   swipeStartTime = 0
@@ -258,6 +289,117 @@ const requestFullscreenOnGesture = () => {
   document.addEventListener('click', onUserGesture, { once: true, capture: true })
 }
 
+// --- This device's own settings, applied live as the master updates them ---
+
+const keepAwake = computed(() => device.value?.settings.keepAwake ?? false)
+const orientation = computed(() => device.value?.settings.orientation ?? 'any')
+
+// Keep awake: the Wake Lock API needs a secure context. Elsewhere (plain http
+// on a LAN) a tiny muted looping video does the same job.
+const wakeLockAvailable = () => window.isSecureContext && 'wakeLock' in navigator
+const showWakeVideo = ref(false)
+const wakeVideo = ref<HTMLVideoElement | null>(null)
+let wakeLock: WakeLockSentinel | null = null
+
+const acquireWakeLock = async () => {
+  if (wakeLock || document.visibilityState !== 'visible') return
+  try {
+    wakeLock = await navigator.wakeLock.request('screen')
+    wakeLock.addEventListener('release', () => (wakeLock = null))
+  } catch {
+    // Refused (low battery, no permission). The next visibility change tries again.
+  }
+}
+
+const releaseWakeLock = () => {
+  void wakeLock?.release().catch(() => {})
+  wakeLock = null
+}
+
+const playWakeVideo = () => {
+  const video = wakeVideo.value
+  if (!video) return
+  video.muted = true
+  video.play().catch(() => {
+    // Autoplay is blocked until the first tap; onFirstTap tries again.
+  })
+}
+
+const onFirstTap = () => {
+  if (showWakeVideo.value) playWakeVideo()
+}
+
+const onVisibilityChange = () => {
+  if (!keepAwake.value) return
+  if (wakeLockAvailable()) void acquireWakeLock()
+  else playWakeVideo()
+}
+
+watch(
+  keepAwake,
+  async (on) => {
+    if (on && wakeLockAvailable()) {
+      showWakeVideo.value = false
+      await acquireWakeLock()
+    } else if (on) {
+      showWakeVideo.value = true
+      await nextTick()
+      playWakeVideo()
+    } else {
+      showWakeVideo.value = false
+      releaseWakeLock()
+    }
+  },
+  { immediate: true },
+)
+
+// Orientation: lock it where the browser allows (mainly fullscreen on Android),
+// otherwise rotate the layout when the viewport disagrees.
+const viewportPortrait = ref(true)
+const orientationLocked = ref(false)
+const rotated = computed(
+  () =>
+    orientation.value !== 'any' &&
+    !orientationLocked.value &&
+    (orientation.value === 'portrait') !== viewportPortrait.value,
+)
+
+const updateViewport = () => {
+  viewportPortrait.value = window.innerHeight >= window.innerWidth
+}
+
+const applyOrientation = async (setting: string) => {
+  orientationLocked.value = false
+  const lock = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
+  try {
+    if (setting === 'any') lock?.unlock?.()
+    else if (lock?.lock) {
+      await lock.lock(setting)
+      orientationLocked.value = true
+    }
+  } catch {
+    // Not allowed here: the layout rotates instead.
+  }
+}
+
+watch(orientation, (setting) => void applyOrientation(setting))
+
+onMounted(() => {
+  updateViewport()
+  window.addEventListener('resize', updateViewport)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  document.addEventListener('pointerdown', onFirstTap, { capture: true })
+  void applyOrientation(orientation.value)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateViewport)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('pointerdown', onFirstTap, { capture: true })
+  releaseWakeLock()
+  if (orientationLocked.value) screen.orientation?.unlock?.()
+})
+
 onMounted(() => {
   if (!store.isReady) {
     const stop = watch(
@@ -266,13 +408,13 @@ onMounted(() => {
         if (ready) {
           stop()
           if (screenList.value.length) {
-            currentScreenId.value = screenList.value[0]?.id ?? ''
+            currentScreenId.value = initialScreenId()
           }
         }
       },
     )
   } else if (screenList.value.length) {
-    currentScreenId.value = screenList.value[0]?.id ?? ''
+    currentScreenId.value = initialScreenId()
   }
 
   const onFullscreenChange = () => {
@@ -314,7 +456,7 @@ watch(currentScreenId, (id) => store.setViewedScreen(id || null), { immediate: t
 
 watch(screenList, (list) => {
   if (!currentScreenId.value && list.length) {
-    currentScreenId.value = list[0]?.id ?? ''
+    currentScreenId.value = initialScreenId()
   }
 })
 </script>
@@ -333,6 +475,29 @@ watch(screenList, (list) => {
   flex-direction: column;
   justify-content: center;
   align-items: center;
+}
+
+.screen-page--rotated {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vh;
+  height: 100vw;
+  max-width: none;
+  max-height: none;
+  transform-origin: top left;
+  transform: translateX(100vw) rotate(90deg);
+}
+
+/* Not display:none, which some browsers will not play. */
+.wake-video {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
+  pointer-events: none;
 }
 
 .empty-state {

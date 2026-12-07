@@ -129,12 +129,8 @@ export default defineNuxtPlugin(() => {
       for (const p of eligible) loadedUrl.set(p.id, p.uiUrl!)
       const loaded = await Promise.all(
         eligible.map(async (plugin) => {
-          // The master serves plugin files; in dev the app itself comes from another server.
-          const { masterHost, masterHttpPort } = useRuntimeConfig().public
-          const url = new URL(
-            plugin.uiUrl!,
-            `${window.location.protocol}//${masterHost || window.location.hostname}:${masterHttpPort}`,
-          ).href
+          // The master serves plugin files from the page's own origin.
+          const url = new URL(plugin.uiUrl!, window.location.origin).href
           if (!imports.has(url))
             imports.set(
               url,

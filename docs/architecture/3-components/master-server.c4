@@ -102,7 +102,7 @@ model {
   macrotouch.master.pluginRegistry -[call]-> macrotouch.plugins 'read/write' {
     technology 'fs'
   }
-  macrotouch.controller -[message]-> macrotouch.master.http 'GET pages, POST /api/pair/complete' {
+  macrotouch.remote -[message]-> macrotouch.master.http 'GET pages, POST /api/pair/complete' {
     technology 'HTTP'
   }
   macrotouch.master.launcher -> macrotouch.action 'starts with an enrollment token, restarts, stops' {

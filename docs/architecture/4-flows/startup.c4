@@ -25,9 +25,9 @@ views "4. Flows" {
     macrotouch.master.gateway -> macrotouch.master.devices 'authenticate(secret)'
     macrotouch.master.gateway -> macrotouch.master.actionServers 'register action server'
 
-    macrotouch.controller.ws -> macrotouch.master.gateway 'hello: controller (cookie)'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'hello: remote (cookie)'
     macrotouch.master.gateway -> macrotouch.master.devices 'authenticate(cookie)'
-    macrotouch.controller.ws <- macrotouch.master.gateway 'snapshot: state + action state'
+    macrotouch.remote.ws <- macrotouch.master.gateway 'snapshot: state + action state'
     macrotouch.editor.ws -> macrotouch.master.gateway 'hello: editor (cookie)'
     macrotouch.master.gateway -> macrotouch.master.devices 'authenticate(cookie)'
     macrotouch.editor.ws <- macrotouch.master.gateway 'snapshot: state + catalogs + devices'
