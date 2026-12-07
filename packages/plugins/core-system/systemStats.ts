@@ -3,7 +3,7 @@ import os from 'node:os'
 import { ActionType, defineAction, type ActionStateValue, type Parameters, type PluginContext } from '../../plugin-sdk'
 
 /**
- * What the computer is doing, as text a readout macro can show (MAC-55).
+ * What the computer is doing, as text a readout macro can show.
  *
  * One state per choice of `stat`, the way `multimediaControl` splits its states
  * by `control`. CPU is pure arithmetic on Node's own counters. Memory and

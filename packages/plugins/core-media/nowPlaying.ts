@@ -1,7 +1,7 @@
 import { defineAction, type ActionStateValue, type Parameters, type PluginContext } from '../../plugin-sdk'
 
 /**
- * The track playing right now, as text a readout macro can show (MAC-56).
+ * The track playing right now, as text a readout macro can show.
  *
  * A separate action rather than another `control` option on
  * `multimediaControl`: that file is already long, and this one reports a

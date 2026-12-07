@@ -54,23 +54,6 @@ The web apps run on the Nuxt dev port `4321`. The master server is a separate pr
 - `pnpm dist` - build and package the desktop application.
 - `pnpm typecheck:protocol` - typecheck `packages/` and the servers with no Nuxt context.
 - `pnpm build:sdk` - build the plugin SDK (`packages/plugin-sdk/dist/`).
-- `pnpm test:protocol` - run the websocket protocol harness against a running dev server.
-
-## Testing
-
-There is no unit test suite. Behavior is verified against
-[`docs/regression-checklist.md`](docs/regression-checklist.md), which is the behavior contract, with
-results recorded in [`docs/baseline-runs/`](docs/baseline-runs/).
-
-The websocket protocol has an automated harness — start a dev server, then:
-
-```bash
-export MACROTOUCH_DATA_DIR=/tmp/mt-test   # keeps the run away from your real state
-pnpm test:protocol
-```
-
-[`docs/testing-mac-40.md`](docs/testing-mac-40.md) is the full procedure, covering both the harness
-and the manual pass it cannot replace.
 
 ## Desktop Packaging
 

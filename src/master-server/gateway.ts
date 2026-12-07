@@ -95,7 +95,6 @@ export function startGateway(port: number, options: GatewayOptions) {
   const router = new ActionRouter(nodes)
 
   const wss = new WebSocketServer({ port })
-  let listening = false
 
   wss.on('error', (err: { code?: string }) => {
     if (err.code === 'EADDRINUSE') {
@@ -103,9 +102,6 @@ export function startGateway(port: number, options: GatewayOptions) {
       return
     }
     throw err
-  })
-  wss.on('listening', () => {
-    listening = true
   })
 
   const clients = new Map<WebSocketConnection, Client>()
@@ -681,9 +677,6 @@ export function startGateway(port: number, options: GatewayOptions) {
 
   wss.on('close', shutdown)
 
-  // Kept deliberately unconditional to match the pre-MAC-40 log (ST-07 quirk);
-  // `listening` is tracked so a follow-up ticket can make this honest.
-  void listening
   console.log(`WebSocket server started on port ${port}`)
 
   return { store, stateFile, nodes, broadcast, shutdown }

@@ -18,7 +18,7 @@ import { DeviceStore, cookieSecret, deviceInfo, validOrigin } from './devices'
  * Pages and user data are gated on the `mt_device` cookie, by the role of the
  * device record behind it, never by the request's address: `/editor/*` needs an
  * editor, `/remote` a remote or editor, and `/` sends a paired device to its
- * page. Built assets and plugin code stay open. See docs/auth-rework-plan.md.
+ * page. Built assets and plugin code stay open.
  */
 
 const MIME: Record<string, string> = {

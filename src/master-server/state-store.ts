@@ -27,7 +27,7 @@ export { isError as isProtocolError }
  * This used to run on the client, on every full-state receive
  * (`stores/macro.ts`). Under `state-patch` the client applies entities
  * directly, so it has to happen here or shrinking a grid stops dropping
- * out-of-range placements (SC-06). Matches the old client logic exactly:
+ * out-of-range placements. Matches the old client logic exactly:
  * columns are sliced, rows are padded but never truncated.
  */
 function normalizeScreen(screen: MacroScreen): MacroScreen {
@@ -212,7 +212,7 @@ export class StateStore {
     const screen = this.state.screens[cmd.screenId]
     if (!screen) return err('unknown-screen', `No screen ${cmd.screenId}`)
 
-    // Deleting a screen deletes every macro placed on it (SC-08).
+    // Deleting a screen deletes every macro placed on it.
     const removedMacros: Record<string, null> = {}
     for (const row of screen.macroRows) {
       for (const macroId of row.macrosIds) {
@@ -234,7 +234,7 @@ export class StateStore {
   }
 
   private updateSettings(cmd: Extract<StateCommand, { type: 'update-settings' }>): StatePatch {
-    // `settings` is optional on a fresh state file (ST-01).
+    // `settings` is optional on a fresh state file.
     this.state.settings = { ...this.state.settings, ...cmd.settings } as MacroState['settings']
     return { type: 'state-patch', settings: cmd.settings }
   }

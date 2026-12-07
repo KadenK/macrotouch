@@ -7,8 +7,7 @@ import { createDefaultSettings } from '../../packages/shared/types'
 /**
  * Reads and writes the state file.
  *
- * Split out of the websocket plugin in MAC-40. MAC-39 moves this folder out of
- * Nitro; keep it free of Nitro and Nuxt imports so that move stays a rename.
+ * Keep this free of Nitro and Nuxt imports: the master server runs outside both.
  */
 
 export function resolveDataRoot(): string {
@@ -16,8 +15,7 @@ export function resolveDataRoot(): string {
 }
 
 export function emptyState(): MacroState {
-  // Settings are seeded here so a fresh state file still carries them (ST-02).
-  // Before MAC-40 the client supplied them implicitly by sending whole state.
+  // Settings are seeded here so a fresh state file still carries them.
   return { macros: {}, screens: {}, settings: createDefaultSettings() }
 }
 
@@ -38,8 +36,7 @@ export class StateFile {
 
   /**
    * A missing file is a fresh start. A corrupt one is logged and also starts
-   * empty — it is deliberately not backed up, and the next save overwrites it
-   * (ST-05).
+   * empty — it is deliberately not backed up, and the next save overwrites it.
    */
   load(): MacroState {
     try {
@@ -71,7 +68,7 @@ export class StateFile {
     }
   }
 
-  /** Non-blocking (ST-08). A write failure is logged and nothing else (ST-06). */
+  /** Non-blocking. A write failure is logged and nothing else. */
   save(state: MacroState): void {
     let data: string
     try {

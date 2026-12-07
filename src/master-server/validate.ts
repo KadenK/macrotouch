@@ -11,9 +11,7 @@ import { BAKED_EXTS, IMAGE_ID_RE, IMAGE_REV_RE } from './image-ids'
  * Turns a raw socket frame into a typed message, or says why it can't.
  *
  * The types in `shared/protocol` are erased at build; nothing checks a message
- * that actually arrives off the network. This is that check. Before MAC-40 the
- * only guard was `typeof data === 'object' && 'type' in data`, after which a
- * client-supplied object was written straight to `state.json`.
+ * that actually arrives off the network. This is that check.
  */
 
 const fail = (message: string, details?: unknown): ProtocolError => ({
