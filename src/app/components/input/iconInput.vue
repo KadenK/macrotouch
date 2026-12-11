@@ -15,6 +15,9 @@
         draggable="false"
         alt=""
       />
+      <span v-else-if="icon.source === 'TEXT'" class="preview-text" :style="{ color: iconColor }">{{
+        icon.value
+      }}</span>
       <span v-else class="preview-placeholder">?</span>
     </button>
     <div class="icon-actions">
@@ -28,6 +31,16 @@
         <button type="button" class="small-btn" :disabled="uploading" @click="chooseFile">
           {{ uploading ? 'Uploading…' : 'Choose Image' }}
         </button>
+        <button v-if="icon.source !== 'TEXT'" type="button" class="small-btn" @click="useText">Use Text</button>
+        <input
+          v-else
+          v-model="text"
+          type="text"
+          class="text-input icon-text"
+          :maxlength="ICON_TEXT_MAX"
+          aria-label="Icon text"
+          placeholder="Text"
+        />
       </template>
     </div>
     <input ref="fileInput" type="file" class="file-input" :accept="ACCEPT" @change="onFile" />
@@ -52,12 +65,12 @@ import ImageCropModal from '~/components/macro/ImageCropModal.vue'
 import { normalizeIconValue } from '~/composables/useIconData'
 import { macroImageSrc, uploadMacroImage } from '~/composables/useMacroImage'
 import type { Icon } from '~~/packages/shared/types'
-import { IMAGE_LIMITS, IconSource, type IconImage, type MacroSpan } from '~~/packages/shared/types/macro'
+import { ICON_TEXT_MAX, IMAGE_LIMITS, IconSource, type IconImage, type MacroSpan } from '~~/packages/shared/types/macro'
 
 /**
  * An icon drawn in its colors. Clicking it opens the icon picker. Beside it,
  * the icon can become an uploaded image (cropped for the macro's shape), then
- * be edited, replaced or removed.
+ * be edited, replaced or removed, or a few letters of text (`CPU`).
  */
 defineProps<{
   iconColor: string
@@ -81,6 +94,17 @@ const cropInitial = ref<IconImage | undefined>()
 let lastLibrary: Icon | undefined = icon.value.source === IconSource.Library ? icon.value : undefined
 
 const imageSrc = computed(() => macroImageSrc(icon.value))
+
+/** The text of a text icon, edited in place. */
+const text = computed({
+  get: () => (icon.value.source === IconSource.Text ? icon.value.value : ''),
+  set: (value) => (icon.value = { source: IconSource.Text, value: value.slice(0, ICON_TEXT_MAX) }),
+})
+
+function useText() {
+  if (icon.value.source === IconSource.Library) lastLibrary = icon.value
+  icon.value = { source: IconSource.Text, value: '' }
+}
 
 function select(iconName: string) {
   icon.value = lastLibrary = { source: IconSource.Library, value: iconName }
@@ -197,6 +221,19 @@ function removeImage() {
   width: 48px;
   height: 48px;
   font-size: 48px;
+}
+
+.preview-text {
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.icon-text {
+  width: 96px;
+  min-height: 32px;
+  font-size: 0.75rem;
 }
 
 .preview-placeholder {

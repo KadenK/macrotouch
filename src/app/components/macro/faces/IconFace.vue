@@ -11,12 +11,7 @@
       draggable="false"
       alt=""
     />
-    <Icon
-      v-else
-      :name="current.icon.source === 'LIBRARY' ? normalizeIconValue(current.icon.value) : ''"
-      class="icon"
-      :style="{ color: colorToHex(current.iconColor) }"
-    />
+    <MacroIcon v-else :icon="current.icon" class="icon" :style="{ color: colorToHex(current.iconColor) }" />
     <FaceLabel
       v-if="showLabel"
       :name="macro.name"
@@ -29,7 +24,7 @@
 <script lang="ts" setup>
 import FaceLabel from './FaceLabel.vue'
 import { macroImageSrc } from '~/composables/useMacroImage'
-import { normalizeIconValue } from '~/composables/useIconData'
+import MacroIcon from './elements/MacroIcon.vue'
 import { colorToHex } from '~~/packages/shared/types'
 import type { BaseFaceSettings, MacroDisplayEmits, MacroDisplayProps } from '~/composables/useMacroFace'
 
@@ -63,6 +58,7 @@ const imageSrc = computed(() => macroImageSrc(current.value.icon))
 <style scoped lang="postcss">
 .icon-face {
   position: relative;
+  container-type: size;
   width: 100%;
   height: 100%;
   display: flex;
@@ -78,6 +74,11 @@ const imageSrc = computed(() => macroImageSrc(current.value.icon))
   min-width: 50px;
   aspect-ratio: 1/1;
   font-size: 28px;
+}
+
+/* Text fills the cell the way an icon does. */
+.icon.macro-icon--text {
+  font-size: 60cqmin;
 }
 
 /* Never a drag source or text-like selection: the face is a button. */

@@ -48,13 +48,14 @@ export class ActionStateHub {
           if (!macro?.actionId) continue
           const socket = this.nodes.findStateful(macro.actionId, macro.parameters, macro.nodeId)
           if (!socket) continue
-          const key = actionStateKey(macro.actionId, macro.parameters, macro.nodeId)
+          const key = actionStateKey(macro.actionId, macro.parameters, macro.nodeId, macro.stateKind)
           let list = wanted.get(socket)
           if (!list) wanted.set(socket, (list = new Map()))
           list.set(key, {
             key,
             actionId: macro.actionId,
             ...(macro.parameters ? { parameters: macro.parameters } : {}),
+            ...(macro.stateKind ? { kind: macro.stateKind } : {}),
           })
         }
       }

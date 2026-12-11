@@ -1,5 +1,6 @@
 import type { OSPlatform } from '../platform';
-import { type ActionStateKind } from './action';
+import { type ActionStateInfo, type ActionStateKind } from './action';
+import type { Color } from './common';
 /**
  * Plugins: packages of actions (and macro faces) for one product or
  * area. Guide: `docs/plugin-system.md`.
@@ -100,9 +101,9 @@ export interface PluginActionManifest {
     /**
      * The face its macros start with: a standard one (`icon`, `value`), the `id`
      * of one of this plugin's own faces, or another plugin's face by full id
-     * (`<pluginId>/<faceId>`). Left out, the default for its live state
-     * ({@link defaultFaceFor}). The user can pick any other face that accepts
-     * the state's kind.
+     * (`<pluginId>/<faceId>`). A state's own `face` comes first. Left out, the
+     * default for its live state ({@link defaultFaceFor}). The user can pick any
+     * other face that can draw one of the action's states.
      */
     face?: string;
     platforms?: PluginOS[];
@@ -210,14 +211,19 @@ export interface InstalledPlugin {
  * on a screen with a chosen action and a configured face; the action decides
  * which face, and the user configures it with its face settings.
  */
-export type StandardFaceId = 'icon' | 'value' | 'slider' | 'media';
+export type StandardFaceId = 'icon' | 'value' | 'slider' | 'meter' | 'media';
 export declare const STANDARD_FACES: readonly StandardFaceId[];
 /**
- * The standard face for a standard state kind: a big value for text, a slider
- * for a range, a now-playing view for media, else (toggle, no state, or a
- * plugin's own kind) an icon.
+ * The full id of a face an action or state names: a bare standard id becomes
+ * `core/<id>`, another bare id is the plugin's own, a full id is kept.
  */
-export declare function defaultFaceId(kind?: ActionStateKind): `core/${StandardFaceId}`;
+export declare function fullFaceId(face: string, pluginId: string): string;
+/**
+ * The standard face for a standard state kind: a big value for text, a slider
+ * for a range (a meter when it is read-only), a now-playing view for media,
+ * else (toggle, no state, or a plugin's own kind) an icon.
+ */
+export declare function defaultFaceId(kind?: ActionStateKind, readOnly?: boolean): `core/${StandardFaceId}`;
 /** What a face can draw: state kinds, plus `none` for actions with no live state. */
 export type FaceAccepts = ActionStateKind | 'none';
 /** The parts of a face that decide where it can be used. Standard and plugin faces alike. */
@@ -229,24 +235,46 @@ export interface FaceDescriptor {
      * (`face`), never offered for other actions.
      */
     accepts?: readonly FaceAccepts[];
+    /**
+     * It sends a value back when used, like the slider, so it is not offered
+     * for a read-only state (`ActionStateInfo.readOnly`).
+     */
+    setsValue?: boolean;
 }
 /**
- * The faces the editor offers for an action: the one the action names, then
- * every other face that accepts its kind, in registry order (standard first).
+ * The parts of an action's state that decide its face. `face` is a full id
+ * (the catalog resolves it). No state at all is an action with none.
  */
-export declare function compatibleFaces<T extends FaceDescriptor>(faces: readonly T[], kind: ActionStateKind | undefined, namedFaceId?: string): T[];
+export type FaceTarget = Pick<ActionStateInfo, 'kind' | 'readOnly' | 'face'>;
+/** Whether a face can draw a state, or an action with no state when `target` is absent. */
+export declare function canDraw(face: FaceDescriptor, target: FaceTarget | undefined): boolean;
 /**
- * The face for a kind when nothing names one: the standard face for a standard
- * kind, else the first face that accepts the kind, else the icon face. Never
- * the value face for an unknown kind, which would draw an object as text.
+ * The faces the editor offers for an action, given every state it offers for
+ * its parameters (none for an action without one): those the states name, then
+ * the one the action names, then every other face that can draw one of the
+ * states, in registry order (standard first).
  */
-export declare function defaultFaceFor(faces: readonly FaceDescriptor[], kind: ActionStateKind | undefined): string;
+export declare function compatibleFaces<T extends FaceDescriptor>(faces: readonly T[], targets: readonly FaceTarget[], namedFaceId?: string): T[];
 /**
- * The face the editor gives a macro: the user's choice if it can still draw
- * the action's kind, else the face the action names, else {@link defaultFaceFor}.
- * The result is saved on the macro, since a remote has no catalog.
+ * The state a face draws, among those an action offers: the one that names
+ * it, else the first it can draw, else the default (a face the action names
+ * may accept nothing, being made for it alone).
  */
-export declare function pickFace(faces: readonly FaceDescriptor[], kind: ActionStateKind | undefined, namedFaceId: string | undefined, chosenFaceId: string | undefined): string;
+export declare function stateForFace<T extends FaceTarget>(face: FaceDescriptor | undefined, targets: readonly T[]): T | undefined;
+/**
+ * The face for a state when nothing names one: the standard face for a
+ * standard kind, else the first face that accepts the kind, else the icon
+ * face. Never the value face for an unknown kind, which would draw an object
+ * as text.
+ */
+export declare function defaultFaceFor(faces: readonly FaceDescriptor[], target: FaceTarget | undefined): string;
+/**
+ * The face the editor gives a macro: the user's choice if the action can still
+ * be drawn with it, else the one its default state names, else the one the
+ * action names, else {@link defaultFaceFor} its default state. The result is
+ * saved on the macro, since a remote has no catalog.
+ */
+export declare function pickFace(faces: readonly FaceDescriptor[], targets: readonly FaceTarget[], namedFaceId: string | undefined, chosenFaceId: string | undefined): string;
 /**
  * The face a screen draws a macro with: the saved one once loaded, else the
  * default for its kind (a plugin face may not have loaded yet).
@@ -262,13 +290,16 @@ export declare function resolveFace(faces: readonly FaceDescriptor[], faceId: st
  * - `colors`: foreground and background colors.
  * - `stateIcons`: an icon and colors per live value (toggle actions).
  * - `text`: size, prefix and suffix of a shown value (saved in `Macro.faceSettings.text`).
- * - `slider`: layout and display-only mode of a slider (saved in `Macro.faceSettings.slider`).
+ * - `slider`: layout of a slider, and where a circular one puts its icon and value (saved in `Macro.faceSettings.slider`).
+ * - `meter`: the same for a meter, the slider's read-only twin (saved in `Macro.faceSettings.meter`).
+ * - `levels`: colors a range's fill takes past set points, e.g. red from 90% ({@link ColorLevel}; saved in
+ *   `Macro.faceSettings.levels`, read with {@link colorLevels} and {@link levelColor}).
  * - `idle`: what a macro shows while its action has no reading, such as nothing playing: the face's
  *   placeholder, or only the macro's background (saved in `Macro.faceSettings.idle`). Any face can list it.
  * - `parts`: a checkbox per part the face declares ({@link FacePart}), all on by default, so the
  *   user can leave some out (saved in `Macro.faceSettings.parts`). At least one stays on.
  */
-export type StandardFaceSetting = 'icon' | 'colors' | 'stateIcons' | 'text' | 'slider' | 'idle' | 'parts';
+export type StandardFaceSetting = 'icon' | 'colors' | 'stateIcons' | 'text' | 'slider' | 'meter' | 'levels' | 'idle' | 'parts';
 export declare const STANDARD_FACE_SETTINGS: readonly StandardFaceSetting[];
 /**
  * A plugin's own face setting: a custom element from its `ui.mjs`. It
@@ -290,6 +321,35 @@ export interface FacePart {
     id: string;
     label: string;
 }
+/**
+ * A color a range's fill takes past a point: from `at` up (`75%` load turns
+ * yellow), or with `below`, from `at` down (`15%` battery turns red).
+ */
+export interface ColorLevel {
+    /** 0 to 1. */
+    at: number;
+    color: Color;
+    below?: boolean;
+}
+/**
+ * The `levels` face setting as saved: the levels, and whether the user set
+ * them. Levels the user never touched are the action's `defaultLevels`, and
+ * follow the action when it changes.
+ */
+export interface ColorLevelsSetting {
+    levels: ColorLevel[];
+    custom?: boolean;
+}
+/** A macro's color levels (the `levels` face setting), none if unset. */
+export declare function colorLevels(macro: {
+    faceSettings?: Record<string, unknown>;
+}): ColorLevel[];
+/**
+ * The color for a reading, or undefined to keep the face's own: of the
+ * `below` levels it is under, the lowest; else of the levels it is at or over,
+ * the highest.
+ */
+export declare function levelColor(levels: readonly ColorLevel[], value: number): Color | undefined;
 /** Which of a face's parts are shown: each one unless the macro turned it off. */
 export declare function shownFaceParts(macro: {
     faceSettings?: Record<string, unknown>;

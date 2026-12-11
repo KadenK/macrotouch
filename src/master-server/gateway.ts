@@ -164,7 +164,7 @@ export function startGateway(port: number, options: GatewayOptions) {
     return new Set(
       Object.values(filtered(client).macros)
         .filter((macro) => macro.actionId)
-        .map((macro) => actionStateKey(macro.actionId!, macro.parameters, macro.nodeId)),
+        .map((macro) => actionStateKey(macro.actionId!, macro.parameters, macro.nodeId, macro.stateKind)),
     )
   }
   const snapshot = (client: Client) => {

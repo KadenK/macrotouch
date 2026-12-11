@@ -5,8 +5,12 @@ import type { NodeId } from './node';
 export declare enum IconSource {
     Library = "LIBRARY",
     /** A user-uploaded image; `Icon.value` is the image id and `Icon.image` holds how it is shown. */
-    Image = "IMAGE"
+    Image = "IMAGE",
+    /** A few letters in place of an icon, e.g. `CPU`; `Icon.value` is the text. */
+    Text = "TEXT"
 }
+/** The most characters a text icon holds: enough for "VRAM", few enough to stay icon-sized. */
+export declare const ICON_TEXT_MAX = 5;
 /** How a custom image is placed on a macro. Saved on `Icon.image`. */
 export interface IconImage {
     /** The macro's shape when the image was cropped; the crop frame has this aspect. The macro's own span. */

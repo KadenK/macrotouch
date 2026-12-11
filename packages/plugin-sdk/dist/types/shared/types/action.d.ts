@@ -1,4 +1,5 @@
 import type { ActionStateReading } from './actionState';
+import type { ColorLevel } from './plugin';
 export declare enum ActionType {
     Filepath = "filepath",
     String = "string",
@@ -26,7 +27,9 @@ export interface ActionField {
  * The standard kinds are a vocabulary shared across plugins, each with a
  * standard face:
  * - `toggle`: a boolean, drawn as a button whose look follows the value.
- * - `range`: a number from 0 to 1, drawn as a slider.
+ * - `range`: a number from 0 to 1, drawn as a slider or a meter; or
+ *   `{ value, text }`, that number with a short text to show in place of the
+ *   percentage, e.g. `{ value: 0.53, text: '15.9 GB' }` ({@link RangeReading}).
  * - `text`: a string, drawn as a button that can show it.
  * - `media`: a `MediaInfo` (or `null`), drawn as a now-playing view:
  *   cover art, track title and artist.
@@ -42,7 +45,15 @@ export declare const STANDARD_STATE_KINDS: readonly StandardStateKind[];
 export declare function isStateKind(value: unknown): value is ActionStateKind;
 /** How a slider face is drawn: a bar along the cell, or an arc open at the bottom. */
 export type SliderLayout = 'horizontal' | 'vertical' | 'circular';
-/** What an action can report live, as data so it can travel in a catalog. */
+/**
+ * What an action can report live, as data so it can travel in a catalog.
+ *
+ * An action may offer several states for the same parameters, one per kind,
+ * e.g. a CPU reading as a `range` (for a meter) and as `text` (for a value).
+ * Each has its own getter, since a remote has no catalog to convert one into
+ * the other. The first is the default; the user picks another by picking a
+ * face that draws its kind, and the macro saves that kind (`Macro.stateKind`).
+ */
 export interface ActionStateInfo {
     kind: ActionStateKind;
     /**
@@ -50,19 +61,47 @@ export interface ActionStateInfo {
      * Left out, it applies whatever the parameters.
      */
     when?: Record<string, string>;
+    /**
+     * The face a macro showing this state starts with, ahead of the action's
+     * own `face`: a standard one (`meter`), this plugin's, or another plugin's by
+     * full id. Needed when one action offers several kinds, since one face rarely
+     * draws them all.
+     */
+    face?: string;
     /** Names for each value, shown in the editor, e.g. `{ true: 'Muted', false: 'Unmuted' }`. */
     valueLabels?: Record<string, string>;
     /** Icons a new macro starts with for each value, e.g. `{ true: 'ic:baseline-volume-off' }`. */
     defaultIcons?: Record<string, string>;
     /**
-     * `range` only: the slider layout this action suits, ahead of the size-based
+     * `range` only: the layout this action suits, ahead of the size-based
      * default. The user can still pick another.
      */
     defaultLayout?: SliderLayout;
-    /** `range` only: the icon a new macro starts with, e.g. `ic:baseline-volume-up`. */
-    defaultIcon?: string;
-    /** `range` only: show the reading but don't let the user change it (a meter, not a control). */
+    /**
+     * The icon a new macro starts with: a library icon (`ic:baseline-volume-up`),
+     * or `{ text }` for a few letters in its place (`{ text: 'CPU' }`, at most
+     * 5 characters, `ICON_TEXT_MAX`).
+     */
+    defaultIcon?: string | {
+        text: string;
+    };
+    /**
+     * The reading can't be set from a remote, e.g. a CPU meter rather than a
+     * volume slider. Faces that send a value back (`FaceDescriptor.setsValue`,
+     * such as the slider) are not offered for it.
+     */
     readOnly?: boolean;
+    /**
+     * `range` only: readings come as `{ value, text }`, so faces that draw a
+     * range write the text in place of the percentage, unless the user picks
+     * the percentage.
+     */
+    readingText?: boolean;
+    /**
+     * `range` only: the color levels a new macro starts with, e.g. yellow from
+     * 75% and red from 90% for a load meter. The user can change or clear them.
+     */
+    defaultLevels?: ColorLevel[];
     /**
      * A made-up reading the editor draws the macro with, since it has no live
      * one, e.g. `'42%'` for a CPU meter. Left out, the face draws its own
@@ -70,5 +109,19 @@ export interface ActionStateInfo {
      */
     preview?: ActionStateReading;
 }
-/** The state that applies to an action run with `parameters`, if any. */
-export declare function findActionState<T extends ActionStateInfo>(states: T[] | undefined, parameters: Record<string, unknown> | undefined): T | undefined;
+/** A `range` reading: 0 to 1, optionally with a short text to show in place of the percentage. */
+export type RangeReading = number | {
+    value: number;
+    text: string;
+};
+/** The 0-to-1 value of a `range` reading, clamped, or null when it is not one. */
+export declare function rangeValue(reading: unknown): number | null;
+/** The text of a `range` reading that carries one. */
+export declare function rangeText(reading: unknown): string | undefined;
+/** Every state that applies to an action run with `parameters`, in the action's order (the first is the default). */
+export declare function findActionStates<T extends ActionStateInfo>(states: T[] | undefined, parameters: Record<string, unknown> | undefined): T[];
+/**
+ * The state that applies to an action run with `parameters`: the one of
+ * `kind` when given and offered, else the default.
+ */
+export declare function findActionState<T extends ActionStateInfo>(states: T[] | undefined, parameters: Record<string, unknown> | undefined, kind?: ActionStateKind): T | undefined;

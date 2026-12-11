@@ -1,6 +1,6 @@
 import type { ActionCatalog } from '../../packages/shared/types'
 import { secretHint } from '../../packages/shared/types/node'
-import { STANDARD_FACES, pluginActionId } from '../../packages/shared/types/plugin'
+import { fullFaceId, pluginActionId } from '../../packages/shared/types/plugin'
 import type { PluginHost } from './plugin-host'
 
 /** Catalogs cross the wire, so only include data. */
@@ -28,19 +28,13 @@ export function toCatalog(host: PluginHost): ActionCatalog {
         ...(action.group ? { group: action.group } : {}),
         ...(action.description ? { description: action.description } : {}),
         ...(action.icon ? { icon: action.icon } : {}),
-        ...(action.face
-          ? {
-              // A bare id is a standard face or this plugin's own; a full id is used as is (another plugin's).
-              face: action.face.includes('/')
-                ? action.face
-                : (STANDARD_FACES as readonly string[]).includes(action.face)
-                  ? `core/${action.face}`
-                  : `${plugin.manifest.id}/${action.face}`,
-            }
-          : {}),
+        ...(action.face ? { face: fullFaceId(action.face, plugin.manifest.id) } : {}),
         ...(action.states
           ? {
-              states: action.states.map(({ get: _get, subscribe: _subscribe, ...info }) => structuredClone(info)),
+              states: action.states.map(({ get: _get, subscribe: _subscribe, ...info }) => ({
+                ...structuredClone(info),
+                ...(info.face ? { face: fullFaceId(info.face, plugin.manifest.id) } : {}),
+              })),
             }
           : {}),
       })),

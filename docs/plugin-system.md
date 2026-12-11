@@ -276,21 +276,25 @@ An action can report a live value, so its macro shows what's happening (muted or
 }
 ```
 
-- **`kind`**: the shape of the reading, which decides the faces that can draw it. The standard kinds are a vocabulary every plugin shares, each with a standard face: `toggle` (a boolean), `range` (a number from 0 to 1), `text` (a string) and `media` (a `MediaInfo`: `{ title, artist?, album?, artwork?, playing }`). Report one of these when it fits: a Spotify plugin reporting `media` gets the Now Playing face, and every other face made for `media`.
+- **`kind`**: the shape of the reading, which decides the faces that can draw it. The standard kinds are a vocabulary every plugin shares, each with a standard face: `toggle` (a boolean), `range` (a number from 0 to 1, or `{ value, text }` to give a short text such as `'15.9 GB'` with it), `text` (a string) and `media` (a `MediaInfo`: `{ title, artist?, album?, artwork?, playing }`). Report one of these when it fits: a Spotify plugin reporting `media` gets the Now Playing face, and every other face made for `media`.
 - **Your own kind**: anything else, namespaced `<namespace>/<name>` in lowercase words, numbers and dashes (`weather/forecast`). Its readings can be any JSON, and it is drawn by faces that accept it (see [Faces](#faces)). In TypeScript, describe the reading with a `type` alias rather than an `interface`: an interface isn't assignable to the SDK's `JsonValue`. The namespace needn't be your plugin's id, so plugins can agree on one. A state with a malformed kind is dropped when the plugin loads.
 - **Readings** go out as JSON: `undefined` fields and functions are dropped, and a reading JSON can't hold (a cycle, a BigInt) counts as a failed read and becomes `null`.
 - **`media`** readings keep reporting a paused track, with `playing: false`; return `null` only when no player has one. `artwork` must be something a phone can load: an `https:` URL, or a `data:` URL for art in a local file. Leave position out: a reading is resent to every remote whenever it changes.
 - **`get(parameters, ctx)`** is polled about once a second, and straight after the action runs, while a screen showing the macro is open. Return `null` when it can't be read.
 - **`subscribe(parameters, emit, ctx)`** pushes instead: call `emit(value)` on every change and return a function that stops. Give `get` too, for the first value. `emit(value, appearance)` can also override the macro's look (`{ icon, iconColor, backgroundColor, label }`).
-- **`when`**: one action can report differently per parameter, e.g. `{ kind: 'toggle', when: { control: 'Mute' } }`. The first matching entry applies; none matching means no live state.
+- **`when`**: one action can report differently per parameter, e.g. `{ kind: 'toggle', when: { control: 'Mute' } }`. None matching means no live state.
+- **Several kinds**: give several entries with the same `when` and different `kind`s, each with its own `get`, to let the user choose how to show it. System Stats offers every stat as a `range` (drawn by the Meter face) and as `text` (drawn by the Value face, e.g. `'12.1 / 32 GB'`). The first entry is the default. The editor offers every face that can draw one of them, and the face the user picks decides which one the macro reads. A remote can't convert one reading into another, so each kind needs its own getter: read the source once and share it between them.
+- **`face`**: the face a macro showing this state starts with, ahead of the action's own `face`. It's the same kind of id: `'meter'`, your plugin's face, or another plugin's by full id.
 - **`valueLabels` / `defaultIcons`** name each value and give a new macro its icons for each (toggle).
-- **`defaultLayout`** (`range`): `horizontal`, `vertical` or `circular`, the slider layout the action suits. The user can still pick another.
+- **`defaultLayout`** (`range`): `horizontal`, `vertical` or `circular`, the slider or meter layout the action suits. The user can still pick another.
 - **`preview`**: a made-up reading the editor draws the macro with, since it has no live one, e.g. `'42%'` for a CPU meter. It reaches the face as `entry`, just like a live reading. Leave it out where a made-up value makes a poor picture (cover art): the face then draws its own placeholder, as Now Playing does with its "Title" and "Artist" skeleton, and the value face with the macro's icon, faded.
-- **`defaultIcon`** (`range`): the icon a new macro starts with. **`readOnly`** (`range`): a meter; the slider only shows the reading and the user can't change it.
+- **`readingText`** (`range`): the readings come as `{ value, text }`, so the slider and meter write the text in place of the percentage, unless the user picks the percentage. Keep the text short (about 7 characters) so it fits inside a ring.
+- **`defaultLevels`** (`range`): the colour levels a new macro starts with, e.g. `[{ at: 0.75, color: yellow }, { at: 0.9, color: red }]`, or with `below: true` for a reading that is bad when low (battery). Until the user changes them, they follow the state: a macro switched from CPU to Battery takes Battery's levels.
+- **`defaultIcon`**: the icon a new macro starts with: a library icon, or `{ text: 'CPU' }` for up to 5 letters in its place. **`readOnly`**: the reading can't be set from a remote (a CPU meter, not a volume slider). Faces that send a value back, such as the slider, aren't offered for it, and a read-only `range` starts on the Meter face.
 
 ## Faces
 
-A **face** is how a macro looks in its cell. Faces and kinds meet through `accepts`: each face lists the kinds it can draw (`none` for actions with no live state). In the macro editor, the user picks from every face, standard or any plugin's, that accepts the action's kind; the list shows when there is more than one. The action only sets the one a new macro starts with: its `face`, else the default for its kind. The user then sets the face's **face settings** (icon, colors, …).
+A **face** is how a macro looks in its cell. Faces and kinds meet through `accepts`: each face lists the kinds it can draw (`none` for actions with no live state). In the macro editor, the user picks from every face, standard or any plugin's, that accepts one of the action's kinds; the list shows when there is more than one. The action only sets the one a new macro starts with: its state's `face`, else its own `face`, else the default for its kind. The user then sets the face's **face settings** (icon, colors, …).
 
 The standard faces, and the default for each standard kind:
 
@@ -298,14 +302,15 @@ The standard faces, and the default for each standard kind:
 |---|---|---|
 | Icon (`icon`) | `none` (no live state), `toggle` | Icon and colors; for a toggle, colors and an icon per state |
 | Value (`value`) | `text` | Colors, text size and what goes before/after the value, and idle |
-| Slider (`slider`) | `range` | Icon, colors and layout |
+| Slider (`slider`) | `range` | Icon, colors, layout and colour levels |
+| Meter (`meter`) | `range` (read-only too) | Icon, colors, layout, colour levels and idle |
 | Now Playing (`media`) | `media` | Colors, parts (cover art, title, artist) and idle |
 
 Now Playing stacks the cover art, the track title and, more quietly, the artist. A title or artist too long for the cell scrolls one way in a seamless loop: it holds on its start for 3 seconds, then scrolls until a copy, following one cell-width behind, has taken its place. It is not tied to `core-media`: any action that reports `kind: 'media'` (a Spotify or Home Assistant plugin, say) gets it, and its settings, for free.
 
 **Idle.** While an action has no reading (`null`, or none yet), such as nothing playing, a face shows its placeholder faded. With the `idle` face setting on *Hide*, the macro shows only its background instead. The app does the hiding, so any face that lists `idle`, a plugin's included, gets it without code; a face only has to draw its own placeholder for the *Show* case.
 
-The slider is horizontal, vertical or circular. Unless the user picks one, it is the action's `defaultLayout`, else by shape: a tall cell is vertical and a wide one horizontal; a square one is circular if the action is `readOnly` and horizontal otherwise. Dragging runs the action with `parameters.value` (0–1).
+The slider and the meter draw a `range` the same way: horizontal, vertical or circular. Unless the user picks a layout, it's the action's `defaultLayout`, else by shape: a tall cell is vertical and a wide one horizontal. A square cell is horizontal for the slider and circular for the meter. A ring has the icon and the reading as a percentage in its centre or in the gap at the bottom; the meter starts with the icon in the gap and the reading in the centre. Dragging the slider runs the action with `parameters.value` (0–1). The meter is the slider's read-only twin: it only shows the reading, and a tap does nothing, so it's the face for read-only states.
 
 An action can name a standard face (`face: 'icon'`), one of its plugin's own (`face: 'gauge'`), or another plugin's by full id (`face: 'weather-faces/card'`). For your own kind with no `face`, a new macro starts with the first face that accepts it, else the icon face. A remote that hasn't loaded a macro's plugin face falls back the same way.
 
@@ -374,9 +379,9 @@ customElements.define('hello-counter', HelloCounter)
 
 ### Face settings
 
-A face's `settings` lists what the macro editor shows for it, in order (default `["colors"]`):
+A face's `settings` lists what the macro editor shows for it, in order (default `["colors"]`). The editor puts each in a section that folds away to a one-line summary; the icon and colours share the first, open one (a face with only that one shows its settings without a section), and your own settings get a section titled with their `label`:
 
-- **Standard ones:** `icon`, `colors`, `stateIcons` (a look per toggle value), `text`, `idle` (show a placeholder or hide while there is no reading; the app does the hiding) and `parts` (a checkbox per part your face declares in `parts: [{ id, label }]`, all on by default; read them with `shownFaceParts(macro, parts)`). Their values reach your face through `macro` (`icon`, `iconColor`, `backgroundColor`, `stateAppearance`, `faceSettings.text`, `faceSettings.idle`, `faceSettings.parts`).
+- **Standard ones:** `icon`, `colors`, `stateIcons` (a look per toggle value), `text`, `slider` / `meter` (layout, where a ring puts the icon and the reading, and percentage or reading text), `levels` (colours a range's fill takes past set points; read them with `colorLevels(macro)` and `levelColor(levels, value)`, and a range reading with `rangeValue` and `rangeText`), `idle` (show a placeholder or hide while there is no reading; the app does the hiding) and `parts` (a checkbox per part your face declares in `parts: [{ id, label }]`, all on by default; read them with `shownFaceParts(macro, parts)`). Their values reach your face through `macro` (`icon`, `iconColor`, `backgroundColor`, `stateAppearance`, `faceSettings.text`, `faceSettings.idle`, `faceSettings.parts`).
 - **Your own:** `{ "id", "label", "element" }`, a custom element in `ui.mjs`. It gets `macro`, `state` (the action's live-state info) and `value` (what it saved before), and dispatches `change` with the new value, saved as `macro.faceSettings[id]`.
 
 ```js

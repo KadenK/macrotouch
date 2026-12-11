@@ -18,6 +18,9 @@ export type { ActionField, ActionOption, ActionStateInfo, ActionStateValue, Acti
 export { ActionType } from '../shared/types/action';
 /** For a face's `ui.mjs`: which of its declared parts a macro shows (the `parts` face setting). */
 export { shownFaceParts, type FacePart } from '../shared/types/plugin';
+/** For a face's `ui.mjs` that draws a range: its value and text, and the color its `levels` face setting gives it. */
+export { rangeValue, rangeText, type RangeReading } from '../shared/types/action';
+export { colorLevels, levelColor, type ColorLevel } from '../shared/types/plugin';
 export type Parameters = Record<string, unknown> | undefined;
 /** What the host gives a plugin. One per plugin, created before `activate`. */
 export interface PluginContext {

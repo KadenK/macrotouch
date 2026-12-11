@@ -83,7 +83,7 @@ export const useMacroStore = defineStore('Macro', () => {
   /** The live reading for a macro's action, if it has one. */
   function getActionState(macro: Macro): ActionStateEntry | undefined {
     if (!macro.actionId) return undefined
-    return actionStates.value[actionStateKey(macro.actionId, macro.parameters, macro.nodeId)]
+    return actionStates.value[actionStateKey(macro.actionId, macro.parameters, macro.nodeId, macro.stateKind)]
   }
 
   /**

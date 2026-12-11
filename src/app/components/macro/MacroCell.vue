@@ -141,7 +141,7 @@ const previewEntry = computed<ActionStateEntry | undefined>(() => {
   const action = nodeId
     ? store.catalogs[nodeId]?.groups.flatMap((group) => group.actions).find((item) => item.actionId === m.actionId)
     : undefined
-  const preview = findActionState(action?.states, m.parameters)?.preview
+  const preview = findActionState(action?.states, m.parameters, m.stateKind)?.preview
   return preview === undefined || !nodeId ? undefined : { key: '', nodeId, value: preview, updatedAt: 0 }
 })
 

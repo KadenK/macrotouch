@@ -95,6 +95,12 @@ class HostMacroFace extends HTMLElement {
         ? 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none'
         : 'width:75%;height:75%;object-fit:contain;border-radius:8px;pointer-events:none'
       face.append(img)
+    } else if (this.current.icon.source === 'TEXT') {
+      const text = document.createElement('span')
+      text.textContent = this.current.icon.value
+      text.style.cssText = 'font-size:25cqmin;font-weight:800;line-height:1;white-space:nowrap'
+      face.style.containerType = 'size'
+      face.append(text)
     } else face.append(icon)
     root.append(face)
     if (this.labels) {

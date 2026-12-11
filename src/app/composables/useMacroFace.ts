@@ -6,6 +6,7 @@ import {
   type FaceDescriptor,
   type FacePart,
   type FaceSetting,
+  type FaceTarget,
   type InstalledPlugin,
 } from '~~/packages/shared/types/plugin'
 import type {
@@ -22,6 +23,7 @@ import type { SliderLayout } from '~~/packages/shared/types/action'
 import IconFace from '~/components/macro/faces/IconFace.vue'
 import MediaFace from '~/components/macro/faces/MediaFace.vue'
 import SliderFace from '~/components/macro/faces/SliderFace.vue'
+import MeterFace from '~/components/macro/faces/MeterFace.vue'
 import ValueFace from '~/components/macro/faces/ValueFace.vue'
 import PluginElement from '~/components/macro/PluginElement.vue'
 
@@ -33,10 +35,12 @@ export { macroImageSrc } from '~/composables/useMacroImage'
  *
  * A macro is a button on a screen with a chosen action and a configured face.
  * Its face is the visible part, drawn in its cell on the editor grid and on the
- * remote. The action names the face it starts with (`ActionDescriptor.face`),
- * else the default for its live state; the user can pick any face that accepts
- * the state's kind (`accepts`), a plugin's included. The editor saves the
- * choice on the macro (`Macro.face`), since the remote has no catalog.
+ * remote. The action (or its state) names the face it starts with
+ * (`ActionDescriptor.face`, `ActionStateInfo.face`), else the default for its
+ * live state; the user can pick any face that can draw one of the states it
+ * offers (`accepts`), a plugin's included. The face picks the state, so the
+ * editor saves both on the macro (`Macro.face`, `Macro.stateKind`), since the
+ * remote has no catalog.
  *
  * Each face lists the face settings it depends on, which the macro editor shows
  * on its right side in order; the macro holds their values (`components/macro/face-settings/`). Standard faces
@@ -98,28 +102,50 @@ export function textFaceSetting(macro: Pick<Macro, 'faceSettings'>): TextFaceSet
   return { size: saved.size ?? 'auto', prefix: saved.prefix ?? '', suffix: saved.suffix ?? '' }
 }
 
-/** The value of the `slider` face setting, used by the slider face. */
-export interface SliderFaceSetting {
-  /** `auto` picks by size and mode, see {@link resolveSliderLayout}. */
+/**
+ * The value of the `slider` and `meter` face settings: how a 0-to-1 reading is
+ * drawn by the slider face and its read-only twin, the meter face.
+ */
+export interface RangeFaceSetting {
+  /** `auto` picks by size, see {@link resolveRangeLayout}. */
   layout: 'auto' | SliderLayout
-  /** From the action: it is a meter, so the user can't change it. Not a user choice. */
-  readOnly: boolean
   /** Circular only: where the macro's icon goes. */
   iconSlot: 'bottom' | 'center'
-  /** Circular only: where the reading is written as a percentage, if anywhere. */
+  /** Circular only: where the reading is written, if anywhere. */
   valueSlot: 'none' | 'bottom' | 'center'
+  /** What is written: the percentage, or the reading's own text (`15.9 GB`) where the action gives one. */
+  show: 'percent' | 'text'
   /** The action's own preferred layout, copied from its state when the editor saved. The remote has no catalog. */
   defaultLayout?: SliderLayout
 }
-export function sliderFaceSetting(macro: Pick<Macro, 'faceSettings'>): SliderFaceSetting {
-  const saved = (macro.faceSettings?.slider ?? {}) as Partial<SliderFaceSetting>
+
+function rangeFaceSetting(
+  saved: Partial<RangeFaceSetting>,
+  defaults: Pick<RangeFaceSetting, 'iconSlot' | 'valueSlot'>,
+): RangeFaceSetting {
   return {
     layout: saved.layout ?? 'auto',
-    readOnly: saved.readOnly ?? false,
-    iconSlot: saved.iconSlot ?? 'bottom',
-    valueSlot: saved.valueSlot ?? 'none',
+    show: saved.show === 'text' ? 'text' : 'percent',
+    iconSlot: saved.iconSlot ?? defaults.iconSlot,
+    valueSlot: saved.valueSlot ?? defaults.valueSlot,
     ...(saved.defaultLayout ? { defaultLayout: saved.defaultLayout } : {}),
   }
+}
+
+/** The slider's: the icon in the ring's gap and no written value, since the ring itself is the control. */
+export function sliderFaceSetting(macro: Pick<Macro, 'faceSettings'>): RangeFaceSetting {
+  return rangeFaceSetting((macro.faceSettings?.slider ?? {}) as Partial<RangeFaceSetting>, {
+    iconSlot: 'bottom',
+    valueSlot: 'none',
+  })
+}
+
+/** The meter's: the icon in the ring's gap and the reading in its centre, since reading it is the point. */
+export function meterFaceSetting(macro: Pick<Macro, 'faceSettings'>): RangeFaceSetting {
+  return rangeFaceSetting((macro.faceSettings?.meter ?? {}) as Partial<RangeFaceSetting>, {
+    iconSlot: 'bottom',
+    valueSlot: 'center',
+  })
 }
 
 /**
@@ -143,20 +169,21 @@ export function isIdle(entry: ActionStateEntry | undefined): boolean {
 }
 
 /**
- * The layout a slider is drawn with: the user's choice, else the action's
- * default, else by shape. A square cell is circular to view and horizontal to
- * use; a wide cell is horizontal and a tall one vertical.
+ * The layout a slider or meter is drawn with: the user's choice, else the
+ * action's default, else by shape. A wide cell is horizontal and a tall one
+ * vertical; a square one is `square` (a ring to view, a bar to use).
  */
-export function resolveSliderLayout(
-  setting: SliderFaceSetting,
-  span?: { rows: number; columns: number },
+export function resolveRangeLayout(
+  setting: RangeFaceSetting,
+  span: { rows: number; columns: number } | undefined,
+  square: SliderLayout,
 ): SliderLayout {
   if (setting.layout !== 'auto') return setting.layout
   if (setting.defaultLayout) return setting.defaultLayout
   const { rows, columns } = span ?? { rows: 1, columns: 1 }
   if (rows > columns) return 'vertical'
   if (columns > rows) return 'horizontal'
-  return setting.readOnly ? 'circular' : 'horizontal'
+  return square
 }
 
 export interface MacroFace extends FaceDescriptor {
@@ -187,8 +214,16 @@ const standardFaces: MacroFace[] = [
     id: 'core/slider',
     label: 'Slider',
     accepts: ['range'],
+    setsValue: true,
     display: SliderFace,
-    settings: ['icon', 'colors', 'slider'],
+    settings: ['icon', 'colors', 'slider', 'levels'],
+  },
+  {
+    id: 'core/meter',
+    label: 'Meter',
+    accepts: ['range'],
+    display: MeterFace,
+    settings: ['icon', 'colors', 'meter', 'levels', 'idle'],
   },
   {
     id: 'core/media',
@@ -216,9 +251,13 @@ export function useMacroFace(faceId: string | undefined, kind?: ActionStateKind)
   return faces.find((face) => face.id === id) ?? standardFaces[0]!
 }
 
-/** The faces the editor offers for an action's kind: the one it names first, then every other that accepts the kind. */
-export function facesFor(kind: ActionStateKind | undefined, namedFaceId?: string): MacroFace[] {
-  return compatibleFaces(allFaces(), kind, namedFaceId)
+/**
+ * The faces the editor offers for an action, given the states it offers for
+ * its parameters: those they name and the one it names first, then every other
+ * that can draw one of them.
+ */
+export function facesFor(targets: readonly FaceTarget[], namedFaceId?: string): MacroFace[] {
+  return compatibleFaces(allFaces(), targets, namedFaceId)
 }
 
 /**

@@ -1,15 +1,29 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
-import { ActionType, defineAction, type ActionStateValue, type Parameters, type PluginContext } from '../../plugin-sdk'
+import {
+  ActionType,
+  defineAction,
+  type ColorLevel,
+  type PluginActionState,
+  type Parameters,
+  type PluginContext,
+  type RangeReading,
+} from '../../plugin-sdk'
+import { probeGpu, type GpuReading } from './gpu'
 
 /**
- * What the computer is doing, as text a readout macro can show.
+ * What the computer is doing, as a meter or as text.
  *
- * One state per choice of `stat`, the way `multimediaControl` splits its states
- * by `control`. CPU is pure arithmetic on Node's own counters. Memory and
- * battery ask the OS on some platforms, so both cache briefly rather than
- * spawning a process at the poll rate; battery is also the one reading that can
- * be legitimately absent, since a desktop has none.
+ * Each choice of `stat` offers two states: a read-only `range` (0 to 1) for
+ * the meter face, first so it is the default, and `text` for the value face
+ * ("42%", "12.1 / 32 GB"). Both come from one sampler per stat, so watching a
+ * stat both ways costs no more than once.
+ *
+ * CPU is pure arithmetic on Node's own counters. Memory, battery and GPU ask
+ * the OS on some platforms, so those readings are cached and refreshed in the
+ * background rather than spawning a process at the poll rate. Battery and GPU
+ * can be legitimately absent (a desktop has no battery, a VM no GPU), and read
+ * as unknown.
  *
  * `StateMonitor` polls every second, so nothing here may block for long.
  */
@@ -32,35 +46,42 @@ const MIN_SAMPLE_MS = 250
 
 let previous = cpuTimes()
 let previousAt = Date.now()
-let lastPercent: number | null = null
+let lastBusy: number | null = null
 
 /**
- * The busy share since the previous read.
+ * The busy share since the previous read, 0 to 1.
  *
  * `os.loadavg()` would be the shorter way, but it is a queue length rather than
  * a percentage and it is hardcoded to zero on Windows, so it cannot answer
  * "how busy is this machine" on all three platforms. Differencing the CPU
  * counters is just as cheap and means the same thing everywhere.
  */
-function readCpu(): ActionStateValue {
+function sampleCpu(): number | null {
   const elapsed = Date.now() - previousAt
   const now = cpuTimes()
   const total = now.total - previous.total
   const idle = now.idle - previous.idle
   // Too short a window to mean anything: these counters move in whole ticks, so
   // a few milliseconds of them lands on 0% or 100% rather than near the truth.
-  // The monitor's reads just after a run are 100ms apart, and the first read of
-  // all comes moments after this module loaded. Keep the last figure and leave
-  // the baseline alone, so the next read spans a real interval instead.
-  if (elapsed < MIN_SAMPLE_MS || total <= 0) return lastPercent === null ? null : `${lastPercent}%`
+  // The monitor's reads just after a run are 100ms apart, a meter and a value
+  // on the same stat read in the same round, and the first read of all comes
+  // moments after this module loaded. Keep the last figure and leave the
+  // baseline alone, so the next read spans a real interval instead.
+  if (elapsed < MIN_SAMPLE_MS || total <= 0) return lastBusy
   previous = now
   previousAt = Date.now()
-  lastPercent = Math.min(100, Math.max(0, Math.round(((total - idle) / total) * 100)))
-  return `${lastPercent}%`
+  lastBusy = Math.min(1, Math.max(0, (total - idle) / total))
+  return lastBusy
+}
+
+/** Used and installed bytes, or null when unknown. */
+interface Usage {
+  used: number
+  total: number
 }
 
 /**
- * Used over installed, e.g. "12.1 / 32 GB" — what fits on a small button.
+ * Memory in use and installed.
  *
  * `os.freemem()` alone cannot answer this. On macOS and Linux it counts only
  * the pages that are free this instant, not the cache the OS hands back the
@@ -69,11 +90,10 @@ function readCpu(): ActionStateValue {
  * activity monitor shows; `os.freemem()` stays the fallback, and is already the
  * right answer on Windows.
  */
-async function readMemory(_parameters: Parameters, ctx: PluginContext): Promise<ActionStateValue> {
+async function sampleMemory(ctx: PluginContext): Promise<Usage | null> {
   const total = os.totalmem()
   if (total <= 0) return null
-  const used = Math.max(0, total - ((await availableMemory(ctx)) ?? os.freemem()))
-  return `${(used / GIGABYTE).toFixed(1)} / ${Math.round(total / GIGABYTE)} GB`
+  return { used: Math.max(0, total - ((await availableMemory(ctx)) ?? os.freemem())), total }
 }
 
 /** Bytes a new program could get without the OS evicting anything in use, or null if unknown. */
@@ -88,16 +108,14 @@ async function availableMemory(ctx: PluginContext): Promise<number | null> {
       return null
     }
   }
-  if (ctx.platform === 'darwin') return darwinAvailable(ctx)
+  if (ctx.platform === 'darwin') return vmStat(ctx)
   return null
 }
 
 /** `vm_stat` costs a process, so a reading is reused briefly — memory moves, but not that fast. */
-const VM_STAT_TTL_MS = 2000
-let vmStat: { at: number; value: number | null } | null = null
+const vmStat = refreshing(2000, darwinAvailable)
 
 async function darwinAvailable(ctx: PluginContext): Promise<number | null> {
-  if (vmStat && Date.now() - vmStat.at < VM_STAT_TTL_MS) return vmStat.value
   let value: number | null = null
   try {
     const out = await ctx.exec('/usr/bin/vm_stat')
@@ -112,26 +130,17 @@ async function darwinAvailable(ctx: PluginContext): Promise<number | null> {
   } catch {
     // vm_stat missing or refused; the caller falls back to os.freemem().
   }
-  vmStat = { at: Date.now(), value }
   return value
 }
 
-/**
- * Battery is the one stat that costs a process to read, and it moves over
- * minutes, so a reading is reused for a few seconds rather than shelling out
- * at the poll rate.
- */
-const BATTERY_TTL_MS = 5000
-let battery: { at: number; value: ActionStateValue } | null = null
+/** Battery costs a process to read on most platforms and moves over minutes, so a reading is reused for a while. */
+const sampleBattery = refreshing(5000, probeBattery)
 
-async function readBattery(_parameters: Parameters, ctx: PluginContext): Promise<ActionStateValue> {
-  if (battery && Date.now() - battery.at < BATTERY_TTL_MS) return battery.value
-  const value = await probeBattery(ctx)
-  battery = { at: Date.now(), value }
-  return value
-}
+/** GPU tools cost a process (PowerShell's counters take a second), so one probe serves GPU and VRAM for a while. */
+const sampleGpu = refreshing(2000, probeGpu)
 
-async function probeBattery(ctx: PluginContext): Promise<ActionStateValue> {
+/** Charge, 0 to 100, or null when there is no battery. */
+async function probeBattery(ctx: PluginContext): Promise<number | null> {
   try {
     if (ctx.platform === 'darwin') {
       // " -InternalBattery-0 (id=...)\t87%; discharging; 3:21 remaining present: true"
@@ -167,36 +176,170 @@ async function probeBattery(ctx: PluginContext): Promise<ActionStateValue> {
 }
 
 /** The battery percentage in some command output, or null when there is none. */
-function percent(out: string): ActionStateValue {
+function percent(out: string): number | null {
   // "87%" anywhere (pmset, upower), else a bare number on its own line (sysfs).
   const match = /(\d{1,3})\s*%/.exec(out) ?? /^\s*(\d{1,3})\s*$/m.exec(out)
   if (!match) return null
   const value = Number(match[1])
-  return value >= 0 && value <= 100 ? `${value}%` : null
+  return value >= 0 && value <= 100 ? value : null
+}
+
+/**
+ * A value that costs a process to read: the last one is returned straight
+ * away and refreshed in the background once older than `ttlMs`, so a slow
+ * tool never holds up a poll round. The first read waits. Reads that arrive
+ * together share one call, since a meter and a value on one stat (or GPU and
+ * VRAM) are read in the same round.
+ */
+function refreshing<T>(ttlMs: number, read: (ctx: PluginContext) => Promise<T>): (ctx: PluginContext) => Promise<T> {
+  let last: { at: number; value: T } | undefined
+  let inFlight: Promise<T> | undefined
+  return (ctx) => {
+    if (last && Date.now() - last.at < ttlMs) return Promise.resolve(last.value)
+    inFlight ??= read(ctx)
+      .then((value) => {
+        last = { at: Date.now(), value }
+        return value
+      })
+      .finally(() => (inFlight = undefined))
+    return last ? Promise.resolve(last.value) : inFlight
+  }
+}
+
+const GIGABYTES = (bytes: number) => bytes / GIGABYTE
+
+/** "12.1 / 32 GB": the total rounded, unless it is small enough that rounding would lose it ("0.5 GB"). */
+function formatUsage({ used, total }: Usage): string {
+  const totalText = total >= 10 * GIGABYTE ? String(Math.round(GIGABYTES(total))) : String(+GIGABYTES(total).toFixed(1))
+  return `${GIGABYTES(used).toFixed(1)} / ${totalText} GB`
+}
+
+const ratio = (usage: Usage | null) => (usage && usage.total > 0 ? Math.min(1, usage.used / usage.total) : null)
+const percentText = (share: number | null) => (share === null ? null : `${Math.round(share * 100)}%`)
+const gpuMemory = (gpu: GpuReading | null): Usage | null =>
+  gpu?.memoryUsed != null && gpu.memoryTotal ? { used: gpu.memoryUsed, total: gpu.memoryTotal } : null
+
+/** A share of something with a size, as a meter reading carrying the amount used: `{ value: 0.53, text: '15.9 GB' }`. */
+function usageReading(usage: Usage | null): RangeReading | null {
+  const value = ratio(usage)
+  return usage && value !== null ? { value, text: `${GIGABYTES(usage.used).toFixed(1)} GB` } : null
+}
+
+const RED = { r: 229, g: 57, b: 53, a: 1 }
+const YELLOW = { r: 251, g: 192, b: 45, a: 1 }
+/** A load meter: yellow when busy, red when nearly full. */
+const LOAD_LEVELS: ColorLevel[] = [
+  { at: 0.75, color: YELLOW },
+  { at: 0.9, color: RED },
+]
+/** A charge meter: the other way round, yellow when low and red when nearly empty. */
+const CHARGE_LEVELS: ColorLevel[] = [
+  { at: 0.3, color: YELLOW, below: true },
+  { at: 0.15, color: RED, below: true },
+]
+
+/**
+ * One stat's two states: a read-only `range` for the meter face, then `text`
+ * for the value face, both read from `sample`. A range that also gives text
+ * (`readingText`) lets the meter show the amount in place of the percentage.
+ */
+function statStates<T>(
+  stat: string,
+  options: {
+    /** A library icon, or a few letters in its place. */
+    icon: string | { text: string }
+    sample: (ctx: PluginContext) => T | Promise<T>
+    range: (sample: T) => RangeReading | null
+    text: (sample: T) => string | null
+    preview: { range: RangeReading; text: string }
+    levels: ColorLevel[]
+  },
+): PluginActionState[] {
+  return [
+    {
+      when: { stat },
+      kind: 'range',
+      readOnly: true,
+      // Circular whatever the cell's shape, so the reading is always written in the ring.
+      defaultLayout: 'circular',
+      defaultIcon: options.icon,
+      defaultLevels: options.levels,
+      ...(typeof options.preview.range === 'object' ? { readingText: true } : {}),
+      preview: options.preview.range,
+      get: async (_parameters: Parameters, ctx) => options.range(await options.sample(ctx)),
+    },
+    {
+      when: { stat },
+      kind: 'text',
+      defaultIcon: options.icon,
+      preview: options.preview.text,
+      get: async (_parameters: Parameters, ctx) => options.text(await options.sample(ctx)),
+    },
+  ]
 }
 
 const action = defineAction({
   id: 'systemStats',
   label: 'System Stats',
-  description: 'Show CPU, memory, or battery as a live reading.',
+  description: 'Show CPU, memory, battery, or GPU as a live meter or reading.',
   icon: 'ic:baseline-memory',
   actionFields: [
     {
       key: 'stat',
       label: 'Stat',
       type: ActionType.Enum,
-      options: ['CPU', 'Memory', 'Battery'],
+      options: ['CPU', 'Memory', 'Battery', 'GPU', 'GPU Memory'],
     },
   ],
   states: [
-    { when: { stat: 'CPU' }, kind: 'text', preview: '42%', get: readCpu },
-    { when: { stat: 'Memory' }, kind: 'text', preview: '8.2 / 16 GB', get: readMemory },
-    { when: { stat: 'Battery' }, kind: 'text', preview: '80%', get: readBattery },
+    ...statStates('CPU', {
+      icon: { text: 'CPU' },
+      sample: sampleCpu,
+      range: (busy) => busy,
+      text: percentText,
+      preview: { range: 0.42, text: '42%' },
+      levels: LOAD_LEVELS,
+    }),
+    ...statStates('Memory', {
+      icon: { text: 'RAM' },
+      sample: sampleMemory,
+      range: usageReading,
+      text: (memory) => memory && formatUsage(memory),
+      preview: { range: { value: 0.51, text: '8.2 GB' }, text: '8.2 / 16 GB' },
+      levels: LOAD_LEVELS,
+    }),
+    ...statStates('Battery', {
+      icon: 'material-symbols:battery-android-full',
+      sample: sampleBattery,
+      range: (charge) => (charge === null ? null : charge / 100),
+      text: (charge) => (charge === null ? null : `${charge}%`),
+      preview: { range: 0.8, text: '80%' },
+      levels: CHARGE_LEVELS,
+    }),
+    ...statStates('GPU', {
+      icon: { text: 'GPU' },
+      sample: sampleGpu,
+      range: (gpu) => gpu?.busy ?? null,
+      text: (gpu) => percentText(gpu?.busy ?? null),
+      preview: { range: 0.37, text: '37%' },
+      levels: LOAD_LEVELS,
+    }),
+    ...statStates('GPU Memory', {
+      icon: { text: 'VRAM' },
+      sample: sampleGpu,
+      range: (gpu) => usageReading(gpuMemory(gpu)),
+      text: (gpu) => {
+        const usage = gpuMemory(gpu)
+        return usage && formatUsage(usage)
+      },
+      preview: { range: { value: 0.4, text: '3.2 GB' }, text: '3.2 / 8 GB' },
+      levels: LOAD_LEVELS,
+    }),
   ],
   /**
-   * Nothing to run: the macro only displays. A tap still reaches the action
-   * server, which re-reads every watched action straight afterwards
-   * (`StateMonitor.refresh`), so tapping the macro refreshes its reading.
+   * Nothing to run: the macro only displays. On the value face a tap still
+   * reaches the action server, which re-reads every watched action straight
+   * afterwards (`StateMonitor.refresh`), so tapping refreshes the reading.
    */
   execute(): void {},
 })

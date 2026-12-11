@@ -1,6 +1,7 @@
 import type { Color } from './common'
 import type { Icon } from './macro'
 import type { NodeId } from './node'
+import type { ActionStateKind } from './action'
 
 /**
  * Live action state.
@@ -63,9 +64,9 @@ export interface ActionAppearance {
 }
 
 /**
- * Identifies one watched action: an `actionId` plus the parameters it was
- * watched with, since the same action watched with different parameters is two
- * separate readings. Built only by {@link actionStateKey}, which the master and
+ * Identifies one watched action: an `actionId` plus the parameters and kind it
+ * was watched with, since the same action watched with different parameters, or
+ * read as a different kind, is two separate readings. Built only by {@link actionStateKey}, which the master and
  * the controller share so a controller can find the reading for a macro.
  */
 export type ActionStateKey = string
@@ -81,11 +82,13 @@ export function actionStateKey(
   parameters?: Record<string, unknown>,
   /** `Macro.nodeId`. Absent (the local node) keeps the key unchanged, so the same action on two nodes is two readings. */
   nodeId?: string,
+  /** `Macro.stateKind`: which of the action's states is read, for an action that offers several. */
+  kind?: string,
 ): ActionStateKey {
   const entries = Object.entries(parameters ?? {})
     .filter(([, value]) => value !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  const key = entries.length ? `${actionId}:${JSON.stringify(entries)}` : actionId
+  const key = `${entries.length ? `${actionId}:${JSON.stringify(entries)}` : actionId}${kind ? `#${kind}` : ''}`
   return nodeId ? `${nodeId}@${key}` : key
 }
 
@@ -94,6 +97,8 @@ export interface WatchedAction {
   key: ActionStateKey
   actionId: string
   parameters?: Record<string, unknown>
+  /** Which of the action's states to read (`Macro.stateKind`). Absent: its default. */
+  kind?: ActionStateKind
 }
 
 /** One reading reported by a node. */

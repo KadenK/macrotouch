@@ -62,7 +62,7 @@ export class StateMonitor {
     for (const w of next.values()) {
       if (this.subscriptions.has(w.key)) continue
       const item = this.host.get(w.actionId)
-      const state = findActionState(item?.action.states, w.parameters)
+      const state = findActionState(item?.action.states, w.parameters, w.kind)
       if (state?.subscribe && item) {
         try {
           const unsubscribe = state.subscribe(
@@ -200,7 +200,7 @@ export class StateMonitor {
 
   private async read(w: WatchedAction): Promise<ActionStateReading> {
     const item = this.host.get(w.actionId)
-    const state = findActionState(item?.action.states, w.parameters)
+    const state = findActionState(item?.action.states, w.parameters, w.kind)
     if (!state?.get || !item) return null
     try {
       return toJson(await withTimeout(() => state.get!(w.parameters, item.ctx), 5000, 'State getter timed out'))

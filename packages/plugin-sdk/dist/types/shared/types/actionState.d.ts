@@ -1,6 +1,7 @@
 import type { Color } from './common';
 import type { Icon } from './macro';
 import type { NodeId } from './node';
+import type { ActionStateKind } from './action';
 /**
  * Live action state.
  *
@@ -50,9 +51,9 @@ export interface ActionAppearance {
     backgroundColor?: Color;
 }
 /**
- * Identifies one watched action: an `actionId` plus the parameters it was
- * watched with, since the same action watched with different parameters is two
- * separate readings. Built only by {@link actionStateKey}, which the master and
+ * Identifies one watched action: an `actionId` plus the parameters and kind it
+ * was watched with, since the same action watched with different parameters, or
+ * read as a different kind, is two separate readings. Built only by {@link actionStateKey}, which the master and
  * the controller share so a controller can find the reading for a macro.
  */
 export type ActionStateKey = string;
@@ -64,12 +65,16 @@ export type ActionStateKey = string;
  */
 export declare function actionStateKey(actionId: string, parameters?: Record<string, unknown>, 
 /** `Macro.nodeId`. Absent (the local node) keeps the key unchanged, so the same action on two nodes is two readings. */
-nodeId?: string): ActionStateKey;
+nodeId?: string, 
+/** `Macro.stateKind`: which of the action's states is read, for an action that offers several. */
+kind?: string): ActionStateKey;
 /** One action the master has asked a node to report on. */
 export interface WatchedAction {
     key: ActionStateKey;
     actionId: string;
     parameters?: Record<string, unknown>;
+    /** Which of the action's states to read (`Macro.stateKind`). Absent: its default. */
+    kind?: ActionStateKind;
 }
 /** One reading reported by a node. */
 export interface ActionStateEntry {
