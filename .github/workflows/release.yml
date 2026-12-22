@@ -12,20 +12,96 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release
+
 env:
   CSC_IDENTITY_AUTO_DISCOVERY: 'false' # packages are unsigned for now
 
 jobs:
-  bump:
-    name: Bump version
+  # Each package is built on its own platform: pnpm only installs the native binaries (sharp)
+  # for the machine it runs on. Every job works from the commit the run started on, and bumps
+  # the version locally; nothing is pushed until all the packages are built and tested.
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - name: linux
+            runner: ubuntu-latest
+            target: --linux --x64
+            app: linux-unpacked/macrotouch
+          - name: windows
+            runner: windows-latest
+            target: --win --x64
+            app: win-unpacked/MacroTouch.exe
+          - name: macos-arm64
+            runner: macos-latest
+            target: --mac --arm64
+            app: mac-arm64/MacroTouch.app/Contents/MacOS/MacroTouch
+          - name: macos-x64
+            runner: macos-26-intel
+            target: --mac --x64
+            app: mac/MacroTouch.app/Contents/MacOS/MacroTouch
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install rpm tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Set version
+        run: npm version "${{ inputs.bump }}" --no-git-tag-version
+
+      - run: pnpm build
+
+      - name: Package
+        run: pnpm exec electron-builder ${{ matrix.target }} --publish never
+        env:
+          NODE_ENV: production
+
+      - name: Test the packaged app
+        run: node scripts/smoke-test-package.mjs ".out/electron/${{ matrix.app }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            .out/electron/*.AppImage
+            .out/electron/*.deb
+            .out/electron/*.rpm
+            .out/electron/*.exe
+            .out/electron/*.dmg
+
+  release:
+    name: Draft release
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    outputs:
-      sha: ${{ steps.push.outputs.sha }}
-      version: ${{ steps.push.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # full history, to merge if the branch moved during the build
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: release-artifacts # not `packages`: that is a source folder in the checkout
+          merge-multiple: true
 
       - name: Bump, commit and push
         id: push
@@ -34,103 +110,18 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           version=$(npm version "${{ inputs.bump }}" --no-git-tag-version | sed 's/^v//')
           git commit -am "Release v${version}"
-          git push
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  linux-windows:
-    name: Linux + Windows packages
-    needs: bump
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.bump.outputs.sha }}
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-
-      # rpm: needed for the .rpm target; wine: needed to build the Windows NSIS installer on Linux
-      - name: Install packaging tools
-        run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y rpm wine wine32 wine64
-
-      - run: pnpm install --frozen-lockfile
-
-      - run: pnpm build
-
-      - name: Package (AppImage, deb, rpm, NSIS)
-        run: pnpm exec electron-builder --linux --win --x64 --publish never
-        env:
-          NODE_ENV: production
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages-linux-windows
-          if-no-files-found: error
-          path: |
-            .out/electron/*.AppImage
-            .out/electron/*.deb
-            .out/electron/*.rpm
-            .out/electron/*.exe
-
-  macos:
-    name: macOS packages
-    needs: bump
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.bump.outputs.sha }}
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - run: pnpm install --frozen-lockfile
-
-      - run: pnpm build
-
-      - name: Package (dmg, x64 + arm64)
-        run: pnpm exec electron-builder --mac --x64 --arm64 --publish never
-        env:
-          NODE_ENV: production
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages-macos
-          if-no-files-found: error
-          path: .out/electron/*.dmg
-
-  release:
-    name: Draft release
-    needs: [bump, linux-windows, macos]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: packages-*
-          path: release-artifacts # not `packages`: that is a source folder in the checkout
-          merge-multiple: true
+          # Does nothing unless the branch moved; the release still points at the commit that was built.
+          git fetch origin "$GITHUB_REF_NAME"
+          git merge --no-edit FETCH_HEAD
+          git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.bump.outputs.version }}
+          VERSION: ${{ steps.push.outputs.version }}
         run: |
           gh release create "v${VERSION}" release-artifacts/* \
             --draft --title "v${VERSION}" --generate-notes \
-            --target "${{ needs.bump.outputs.sha }}"
+            --target "${{ steps.push.outputs.sha }}"
