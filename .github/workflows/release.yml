@@ -25,7 +25,7 @@ jobs:
       sha: ${{ steps.push.outputs.sha }}
       version: ${{ steps.push.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Bump, commit and push
         id: push
@@ -43,13 +43,13 @@ jobs:
     needs: bump
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump.outputs.sha }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -70,7 +70,7 @@ jobs:
         env:
           NODE_ENV: production
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages-linux-windows
           if-no-files-found: error
@@ -85,13 +85,13 @@ jobs:
     needs: bump
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump.outputs.sha }}
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -105,7 +105,7 @@ jobs:
         env:
           NODE_ENV: production
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages-macos
           if-no-files-found: error
@@ -118,12 +118,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: packages-*
-          path: packages
+          path: release-artifacts # not `packages`: that is a source folder in the checkout
           merge-multiple: true
 
       - name: Create draft release
@@ -131,6 +131,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.bump.outputs.version }}
         run: |
-          gh release create "v${VERSION}" packages/* \
+          gh release create "v${VERSION}" release-artifacts/* \
             --draft --title "v${VERSION}" --generate-notes \
             --target "${{ needs.bump.outputs.sha }}"
