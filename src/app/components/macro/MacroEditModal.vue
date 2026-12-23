@@ -491,8 +491,23 @@ function defaultToIcon(value: string | { text: string } | undefined): MacroIconV
 /** Identifies a library or text icon, for telling a default apart from one the user chose. */
 const iconKey = (icon: MacroIconValue | undefined) => (icon ? `${icon.source}:${icon.value}` : '')
 
-/** The icon a macro starts with for the chosen action and state: the state's own, else the action's. */
-const defaultIcon = computed(() => defaultToIcon(actionState.value?.defaultIcon ?? selectedAction.value?.icon))
+/** The icon the action gives the chosen options, if any (`ActionField.optionIcons`). */
+const optionIcon = computed(() =>
+  selectedActionFields.value
+    .map((field) => field.optionIcons?.[String(actionParameters.value[field.key] ?? '')])
+    .find(Boolean),
+)
+/**
+ * The icon a macro starts with for the chosen action, options and state: the
+ * state's own (a toggle's "off" one, which `StateIconSetting` gives the macro),
+ * else the option's, else the action's.
+ */
+const defaultIcon = computed(() => {
+  const state = actionState.value
+  return defaultToIcon(
+    state?.defaultIcon ?? state?.defaultIcons?.false ?? optionIcon.value ?? selectedAction.value?.icon,
+  )
+})
 /** Set while a macro is being loaded into the editor, so opening one never rewrites its saved icon. */
 let loading = false
 watch(
@@ -513,7 +528,13 @@ function applyDefaultIcon(previousKey: string, next: MacroIconValue | undefined)
     iconKey({ source: IconSource.Library, value: GENERIC_ICON }),
     previousKey,
     iconKey(defaultToIcon(selectedAction.value?.icon)),
-    ...(selectedAction.value?.states ?? []).map((state) => iconKey(defaultToIcon(state.defaultIcon))),
+    ...(selectedAction.value?.states ?? []).flatMap((state) => [
+      iconKey(defaultToIcon(state.defaultIcon)),
+      iconKey(defaultToIcon(state.defaultIcons?.false)),
+    ]),
+    ...selectedActionFields.value.flatMap((field) =>
+      Object.values(field.optionIcons ?? {}).map((value) => iconKey(defaultToIcon(value))),
+    ),
   ])
   if (icon.source === IconSource.Image || !defaults.has(iconKey(icon)) || iconKey(icon) === iconKey(next)) return
   baseSettings.value = {

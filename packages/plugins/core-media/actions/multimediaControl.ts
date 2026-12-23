@@ -1,4 +1,10 @@
-import { ActionType, defineAction, type ActionStateValue, type Parameters, type PluginContext } from '../../plugin-sdk'
+import {
+  ActionType,
+  defineAction,
+  type ActionStateValue,
+  type Parameters,
+  type PluginContext,
+} from '../../../plugin-sdk'
 
 const options = ['PlayPause', 'NextTrack', 'PreviousTrack', 'VolumeUp', 'VolumeDown', 'Mute', 'Volume']
 

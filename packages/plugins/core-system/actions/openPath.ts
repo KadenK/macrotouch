@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
-import { ActionType, defineAction, type Parameters, type PluginOS } from '../../plugin-sdk'
-import { openWithSystem } from './opener'
+import { ActionType, defineAction, type Parameters, type PluginOS } from '../../../plugin-sdk'
+import { openWithSystem } from '../utils/opener'
 
 function parsePath(parameters: Parameters): string {
   const target = typeof parameters?.path === 'string' ? parameters.path.trim() : ''

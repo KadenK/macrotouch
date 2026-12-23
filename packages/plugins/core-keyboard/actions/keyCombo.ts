@@ -1,4 +1,5 @@
-import { ActionType, defineAction, type Parameters } from '../../plugin-sdk'
+import { ActionType, defineAction, type Parameters } from '../../../plugin-sdk'
+import { sendLinuxInput } from '../utils/linuxInput'
 
 const macSpecialKeys: Record<string, number> = {
   enter: 36,
@@ -62,7 +63,7 @@ const ydotoolKeyCodes: Record<string, number> = {
   // modifiers
   control: 29,
   shift: 42,
-  alt: 56,
+  option: 56,
   command: 125,
 
   // letters
@@ -123,6 +124,52 @@ const ydotoolKeyCodes: Record<string, number> = {
   pageup: 104,
   pagedown: 109,
   insert: 110,
+  pause: 119,
+  printscreen: 99,
+  scrolllock: 70,
+  capslock: 58,
+  numlock: 69,
+
+  // punctuation, by its key on a US keyboard, shifted or not
+  '-': 12,
+  _: 12,
+  '=': 13,
+  '[': 26,
+  '{': 26,
+  ']': 27,
+  '}': 27,
+  '\\': 43,
+  '|': 43,
+  ';': 39,
+  ':': 39,
+  "'": 40,
+  '"': 40,
+  '`': 41,
+  '~': 41,
+  ',': 51,
+  '<': 51,
+  '.': 52,
+  '>': 52,
+  '/': 53,
+  '?': 53,
+
+  // numpad
+  numpad0: 82,
+  numpad1: 79,
+  numpad2: 80,
+  numpad3: 81,
+  numpad4: 75,
+  numpad5: 76,
+  numpad6: 77,
+  numpad7: 71,
+  numpad8: 72,
+  numpad9: 73,
+  numpadadd: 78,
+  numpadsubtract: 74,
+  numpadmultiply: 55,
+  numpaddivide: 98,
+  numpaddecimal: 83,
+  numpadenter: 96,
 
   // function keys
   f1: 59,
@@ -336,17 +383,15 @@ const action = defineAction({
     },
     linux: async (parameters, ctx) => {
       const { modifiers, key } = parseKeys(parameters)
-      try {
-        await ctx.spawn('xdotool', ['key', '--clearmodifiers', buildLinuxSequence(modifiers, key)])
-      } catch {
-        const sequence = buildYdotoolSequence(modifiers, key)
-        if (!sequence.length) throw new Error('Cannot build ydotool key sequence')
-        try {
-          await ctx.spawn('ydotool', ['key', ...sequence])
-        } catch {
-          throw new Error('Neither xdotool nor ydotool could execute the key combo')
-        }
-      }
+      const ydotoolSequence = buildYdotoolSequence(modifiers, key)
+      await sendLinuxInput(
+        ctx,
+        {
+          xdotool: ['key', '--clearmodifiers', buildLinuxSequence(modifiers, key)],
+          ...(ydotoolSequence.length ? { ydotool: ['key', ...ydotoolSequence] } : {}),
+        },
+        'Neither xdotool nor ydotool could execute the key combo',
+      )
     },
   },
 })

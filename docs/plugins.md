@@ -36,25 +36,30 @@ Set up `package.json`. The manifest declares the plugin's id, label and actions;
 }
 ```
 
-Write the entry file, `src/index.ts`. It default-exports the plugin module:
+Write the action, `src/actions/hello.ts`:
 
 ```ts
-import { ActionType, definePlugin } from '@macrotouch/plugin-sdk'
+import { ActionType, defineAction } from '@macrotouch/plugin-sdk'
 
-export default definePlugin({
-  actions: [
-    {
-      id: 'hello',
-      label: 'Say hello',
-      icon: 'ic:baseline-chat',
-      actionFields: [{ key: 'name', label: 'Name', type: ActionType.String }],
-      execute: (parameters, ctx) => {
-        const name = String(parameters?.name ?? '').trim() || 'world'
-        ctx.log.log(`Hello, ${name}!`)
-      },
-    },
-  ],
+export default defineAction({
+  id: 'hello',
+  label: 'Say hello',
+  icon: 'ic:baseline-chat',
+  actionFields: [{ key: 'name', label: 'Name', type: ActionType.String }],
+  execute: (parameters, ctx) => {
+    const name = String(parameters?.name ?? '').trim() || 'world'
+    ctx.log.log(`Hello, ${name}!`)
+  },
 })
+```
+
+And the entry file, `src/index.ts`, which default-exports the plugin module:
+
+```ts
+import { definePlugin } from '@macrotouch/plugin-sdk'
+import hello from './actions/hello'
+
+export default definePlugin({ actions: [hello] })
 ```
 
 The SDK's types need `"moduleResolution": "Bundler"` in your `tsconfig.json`. Then build:
@@ -71,6 +76,41 @@ server.mjs
 ```
 
 For stateful actions (a toggle that shows On or Off, a value that refreshes while a screen is open), see `states` in [`plugin-system.md`](plugin-system.md), or `packages/plugins/core-media` for a worked example with live state.
+
+## Organize the source
+
+Lay out `src/` like this, adding a folder only once the plugin has something to put in it:
+
+```text
+src/
+  index.ts         the server entry: definePlugin with the actions
+  actions/         one file per action, named after its id
+  utils/           helpers the actions or faces share
+  ui.ts            the UI entry: imports the faces and face settings
+  faces/           one file per face, a custom element
+  face-settings/   one file per setting of your own that a face adds to the macro editor
+```
+
+`faces/` and `face-settings/` run in the browser and `actions/` runs in Node, so a helper that both use can't import from Node. The plugin's own settings (an address, an API key) need no component: they are declared in the manifest, and MacroTouch draws their form.
+
+A plugin with faces has a second bundle. Each file in `faces/` and `face-settings/` registers its element with `customElements.define`, and `src/ui.ts` imports them:
+
+```ts
+import './faces/counter'
+import './face-settings/digits'
+```
+
+Declare `"ui": "ui.mjs"` and the `faces` in the manifest, and build both files:
+
+```json
+"scripts": {
+  "build": "pnpm build:server && pnpm build:ui",
+  "build:server": "esbuild src/index.ts --bundle --format=esm --platform=node --outfile=server.mjs",
+  "build:ui": "esbuild src/ui.ts --bundle --format=esm --outfile=ui.mjs"
+}
+```
+
+See [Faces](plugin-system.md#faces) for writing the elements. This layout is a convention: MacroTouch only loads the bundled files. The built-in plugins follow it too, without `src/` since they are bundled with the app.
 
 ## Install it
 

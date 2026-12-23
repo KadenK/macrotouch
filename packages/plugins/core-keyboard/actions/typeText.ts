@@ -1,4 +1,5 @@
-import { ActionType, defineAction, type Parameters } from '../../plugin-sdk'
+import { ActionType, defineAction, type Parameters } from '../../../plugin-sdk'
+import { sendLinuxInput } from '../utils/linuxInput'
 
 const escapeAppleScriptText = (text: string) => text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')
 
@@ -46,15 +47,11 @@ const action = defineAction({
     },
     linux: async (parameters, ctx) => {
       const text = getText(parameters)
-      try {
-        await ctx.spawn('xdotool', ['type', '--clearmodifiers', text])
-      } catch {
-        try {
-          await ctx.spawn('ydotool', ['type', text])
-        } catch {
-          throw new Error('Neither xdotool nor ydotool could type the text')
-        }
-      }
+      await sendLinuxInput(
+        ctx,
+        { xdotool: ['type', '--clearmodifiers', text], ydotool: ['type', text] },
+        'Neither xdotool nor ydotool could type the text',
+      )
     },
   },
 })

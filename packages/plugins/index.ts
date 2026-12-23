@@ -10,7 +10,9 @@ import type { PluginModule } from '../plugin-sdk'
  * Built-in plugins, bundled into the action server.
  *
  * Each lives in `packages/plugins/<id>/` as a `package.json` (with a `macrotouch`
- * manifest) and an `index.ts` whose default export is a {@link PluginModule}.
+ * manifest) and an `index.ts` whose default export is a {@link PluginModule},
+ * laid out as `docs/plugins.md` recommends: one file per action in `actions/`,
+ * shared helpers in `utils/`.
  * The action server's PluginHost loads these exactly like installed plugins;
  * only where the code comes from differs (a static import here, `import()` of
  * `server.mjs` for installed ones).

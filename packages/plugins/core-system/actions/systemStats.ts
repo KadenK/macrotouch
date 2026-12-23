@@ -8,8 +8,8 @@ import {
   type Parameters,
   type PluginContext,
   type RangeReading,
-} from '../../plugin-sdk'
-import { probeGpu, type GpuReading } from './gpu'
+} from '../../../plugin-sdk'
+import { probeGpu, type GpuReading } from '../utils/gpu'
 
 /**
  * What the computer is doing, as a meter or as text.

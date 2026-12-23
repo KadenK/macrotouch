@@ -1,5 +1,5 @@
 import { definePlugin } from '../../plugin-sdk'
-import keyCombo from './keyCombo'
-import typeText from './typeText'
+import keyCombo from './actions/keyCombo'
+import typeText from './actions/typeText'
 
 export default definePlugin({ actions: [keyCombo, typeText] })

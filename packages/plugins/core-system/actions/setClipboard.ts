@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { ActionType, defineAction, type Parameters } from '../../plugin-sdk'
+import { ActionType, defineAction, type Parameters } from '../../../plugin-sdk'
 
 /** Pipe text into stdin, unshelled. */
 function pipeTo(command: string, args: string[], text: string | Buffer): Promise<void> {

@@ -1,5 +1,5 @@
-import { ActionType, defineAction, type Parameters, type PluginOS } from '../../plugin-sdk'
-import { openUrlWithSystem } from './opener'
+import { ActionType, defineAction, type Parameters, type PluginOS } from '../../../plugin-sdk'
+import { openUrlWithSystem } from '../utils/opener'
 
 // A port is not a scheme.
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d)/i

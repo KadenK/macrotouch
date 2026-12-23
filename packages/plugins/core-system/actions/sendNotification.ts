@@ -1,4 +1,4 @@
-import { ActionType, defineAction } from '../../plugin-sdk'
+import { ActionType, defineAction } from '../../../plugin-sdk'
 
 const APP_NAME = 'MacroTouch'
 

@@ -19,6 +19,12 @@ export interface ActionField {
    * channels). The editor asks with `list-options`; `options` is then only a fallback.
    */
   dynamicOptions?: boolean
+  /**
+   * `enum` only: the icon a new macro starts with for each option, e.g.
+   * `{ Lock: 'ic:baseline-lock' }`, ahead of the action's own `icon`. A live
+   * state's `defaultIcon` or `defaultIcons` come first.
+   */
+  optionIcons?: Record<string, string>
   /** Help text shown under the field. */
   hint?: string
 }

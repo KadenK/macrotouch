@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { ActionType, defineAction, type Parameters } from '../../plugin-sdk'
+import { ActionType, defineAction, type Parameters } from '../../../plugin-sdk'
 
 const isUrl = (value: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(value)
 

@@ -1,12 +1,13 @@
 import { definePlugin } from '../../plugin-sdk'
-import launchApp from './launchApp'
-import shellCommand from './shellCommand'
-import sendNotification from './sendNotification'
-import systemStats from './systemStats'
-import openUrl from './openUrl'
-import openPath from './openPath'
-import setClipboard from './setClipboard'
+import launchApp from './actions/launchApp'
+import shellCommand from './actions/shellCommand'
+import sendNotification from './actions/sendNotification'
+import systemStats from './actions/systemStats'
+import openUrl from './actions/openUrl'
+import openPath from './actions/openPath'
+import setClipboard from './actions/setClipboard'
+import powerControl from './actions/powerControl'
 
 export default definePlugin({
-  actions: [launchApp, shellCommand, sendNotification, openUrl, openPath, setClipboard, systemStats],
+  actions: [launchApp, shellCommand, sendNotification, openUrl, openPath, setClipboard, powerControl, systemStats],
 })

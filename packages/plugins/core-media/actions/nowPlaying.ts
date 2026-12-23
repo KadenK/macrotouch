@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineAction, type MediaInfo, type Parameters, type PluginContext } from '../../plugin-sdk'
+import { defineAction, type MediaInfo, type Parameters, type PluginContext } from '../../../plugin-sdk'
 
 /**
  * The track a player has loaded, as a `media` reading: title, artist, album,

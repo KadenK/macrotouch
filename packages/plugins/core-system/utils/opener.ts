@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import path from 'node:path'
-import type { PluginOS } from '../../plugin-sdk'
+import type { PluginOS } from '../../../plugin-sdk'
 
 const OPENERS: Record<PluginOS, string> = {
   darwin: 'open',

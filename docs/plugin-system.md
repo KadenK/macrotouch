@@ -35,6 +35,8 @@ my-plugin/
   ui.mjs         # optional: faces, runs in the browser (ES module)
 ```
 
+That is what gets installed. For how to lay out the source it's built from (`actions/`, `utils/`, `faces/`, `face-settings/`), see [Organize the source](plugins.md#organize-the-source).
+
 Pack it into one file to share with `node scripts/pack-plugin.mjs my-plugin [output]` (default `<id>-<version>.mtplugin.json`), or install the folder directly. Files and folders starting with `.`, and `node_modules`, are left out, so **bundle any dependencies** into `server.mjs` / `ui.mjs` (e.g. with esbuild). A package can have at most 500 files and 20 MiB.
 
 ### A minimal plugin
@@ -134,7 +136,7 @@ Commands started with `ctx.exec`/`ctx.spawn` during a run are killed if the run 
 }
 ```
 
-- **`actionFields`** are what the user fills in for each macro. `type` is one of `string`, `enum` (with `options: [...]`), `filepath`, `executablePath` or `keyCombo`. The values arrive as `parameters` (`parameters.level`).
+- **`actionFields`** are what the user fills in for each macro. `type` is one of `string`, `enum` (with `options: [...]`), `filepath`, `executablePath` or `keyCombo`. The values arrive as `parameters` (`parameters.level`). An `enum` can also give a new macro an icon per option: `optionIcons: { Lock: 'ic:baseline-lock' }`; without one it starts with the action's `icon`.
 - **`execute(parameters, ctx)`** runs the action. Whatever it returns is sent back to the device as the result; a thrown error is shown to the user, so make its message readable. A run that takes over 30 seconds is stopped.
 - **Per-OS code:** instead of `execute`, give `impl: { linux: fn, darwin: fn, win32: fn }`. An OS with no entry shows the action as "Not supported" there.
 - **`platforms`**: limit one action to some OSes, like the plugin-level field.
