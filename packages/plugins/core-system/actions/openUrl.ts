@@ -46,7 +46,7 @@ const action = defineAction({
   label: 'Open URL',
   description: 'Open one or more web pages in the default browser.',
   icon: 'ic:baseline-open-in-browser',
-  actionFields: [
+  settings: [
     {
       key: 'url',
       label: 'URLs',

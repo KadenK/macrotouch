@@ -1,7 +1,7 @@
 import { exec as execChild, spawn as spawnChild, type ChildProcess } from 'node:child_process'
 import path from 'node:path'
 import { getDefaultShell, getPlatform } from '../../packages/shared/platform'
-import type { PluginContext } from '../../packages/plugin-sdk'
+import type { ActionContext, PluginContext } from '../../packages/plugin-sdk'
 import { inspect } from 'node:util'
 import { redactSecrets } from './redact'
 import type { PluginManifest } from '../../packages/shared/types/plugin'
@@ -61,8 +61,12 @@ export function createContext(manifest: PluginManifest, dataRoot: string): Plugi
   }
 }
 
-/** Give one run its own child processes. */
-export function createRunContext(ctx: PluginContext, signal: AbortSignal): PluginContext {
+/** Give one run its own child processes, and a way to run the steps in its settings. */
+export function createRunContext(
+  ctx: PluginContext,
+  signal: AbortSignal,
+  runSteps: ActionContext['runSteps'],
+): ActionContext {
   const track = (child: ChildProcess) => {
     const kill = () => {
       if (child.pid && process.platform === 'win32') {
@@ -95,8 +99,9 @@ export function createRunContext(ctx: PluginContext, signal: AbortSignal): Plugi
       track(child)
       collectOutput(child, resolve, reject)
     })
-  const runContext: PluginContext = {
+  const runContext: ActionContext = {
     ...ctx,
+    runSteps,
     // cmd.exe ignores Node's quoting.
     exec: (command) =>
       process.platform === 'win32'

@@ -17,7 +17,7 @@ import {
 import { redactSecrets } from './redact'
 import { errorText } from '../../packages/shared/errors'
 import { withTimeout } from './timeout'
-import { isStateKind } from '../../packages/shared/types/action'
+import { isActionLayout, isActionSetting, isStateKind } from '../../packages/shared/types/action'
 import type { PluginTestResult, PluginSyncEntry } from '../../packages/shared/protocol/plugins'
 import { evaluateCheck } from './checks'
 import { resolveDataRoot } from './data-root'
@@ -316,7 +316,7 @@ export class PluginHost {
       if (!plugin.module || !Array.isArray(plugin.module.actions))
         throw new Error('Plugin must export an actions array')
       plugin.actions = plugin.module.actions.map((action) => ({
-        action: withValidStates({ ...action, ...manifest.actions?.[action.id] }, manifest.id),
+        action: withValidParts({ ...action, ...manifest.actions?.[action.id] }, manifest.id),
         plugin,
         ctx: plugin.ctx,
         availability: AVAILABLE,
@@ -507,17 +507,17 @@ export class PluginHost {
   }
 }
 
-/**
- * Drops live states whose `kind` is neither standard nor a well-formed
- * namespaced one (`weather/forecast`): plugin code is untrusted, and the kind
- * travels to every editor and remote.
- */
-function withValidStates<T extends PluginAction>(action: T, pluginId: string): T {
-  if (!action.states) return action
-  const states = action.states.filter((state) => {
-    if (isStateKind(state.kind)) return true
-    console.warn(`[plugins] ${pluginId}/${action.id}: ignoring a state with an invalid kind`)
-    return false
-  })
-  return { ...action, states }
+/** The action without the states, settings and layout this version can't use, each reported in the log. */
+function withValidParts<T extends PluginAction>(action: T, pluginId: string): T {
+  const ignore = (what: string) => console.warn(`[plugins] ${pluginId}/${action.id}: ignoring ${what}`)
+  const keep = <V>(list: V[] | undefined, valid: (item: V) => boolean, what: string) =>
+    Array.isArray(list) ? list.filter((item) => valid(item) || ignore(what)) : undefined
+  const layout = action.layout === undefined || isActionLayout(action.layout) ? action.layout : undefined
+  if (layout !== action.layout) ignore('an invalid layout')
+  return {
+    ...action,
+    states: keep(action.states, (state) => isStateKind(state.kind), 'a state with an invalid kind'),
+    settings: keep(action.settings, isActionSetting, 'an invalid setting'),
+    layout,
+  }
 }

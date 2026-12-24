@@ -2,11 +2,13 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type {
   ActionCatalog,
+  ActionDescriptor,
   ActionGroup,
   ActionStateEntry,
   ActionStateKey,
   ActionStateValue,
   ActionOption,
+  Availability,
   InstalledPlugin,
   NodeInfo,
   PluginFiles,
@@ -24,10 +26,10 @@ import type { ActionResult, ClientToMasterMessage, PluginTestResult, StatePatch 
 import { uuid } from '~~/packages/shared/uuid'
 import { applyAssignments, fits, isUnitSpan, planMove, resolveLayout } from '~~/packages/shared/layout'
 import {
-  actionStateKey,
   createMacroScreen,
   createColor,
   createDefaultSettings,
+  macroStateSource,
   nodeLabel,
 } from '~~/packages/shared/types'
 
@@ -68,6 +70,24 @@ export const useMacroStore = defineStore('Macro', () => {
     return catalogs.value[nodeId]?.groups.find((group) => group.id === pluginId)
   }
 
+  /** The actions of the computer a macro or step runs on: the local one when it names none. */
+  function actionGroupsOn(nodeId?: string): ActionGroup[] {
+    return catalogs.value[nodeId || localNode.value?.nodeId || '']?.groups ?? []
+  }
+  /** An action as its computer describes it. Undefined while that is offline or lacks the action. */
+  function findAction(actionId: string | undefined, nodeId?: string): ActionDescriptor | undefined {
+    return actionGroupsOn(nodeId)
+      .flatMap((group) => group.actions)
+      .find((action) => action.actionId === actionId)
+  }
+  /** Why a chosen action wouldn't run right now, if it or its plugin isn't ready. */
+  function actionWarning(actionId: string | undefined, nodeId?: string): Availability | undefined {
+    const group = actionGroupsOn(nodeId).find((item) => item.actions.some((action) => action.actionId === actionId))
+    return [group?.availability, findAction(actionId, nodeId)?.availability].find(
+      (availability) => availability?.status === 'not-ready' || availability?.status === 'not-configured',
+    )
+  }
+
   function applyCatalogs(updated: Record<string, ActionCatalog>, updatedNodes: NodeInfo[]) {
     catalogs.value = updated
     nodes.value = updatedNodes
@@ -80,10 +100,10 @@ export const useMacroStore = defineStore('Macro', () => {
     for (const entry of states) actionStates.value[entry.key] = entry
   }
 
-  /** The live reading for a macro's action, if it has one. */
+  /** The live reading a macro shows, if it has one. */
   function getActionState(macro: Macro): ActionStateEntry | undefined {
-    if (!macro.actionId) return undefined
-    return actionStates.value[actionStateKey(macro.actionId, macro.parameters, macro.nodeId, macro.stateKind)]
+    const source = macroStateSource(macro)
+    return source && actionStates.value[source.key]
   }
 
   /**
@@ -479,6 +499,9 @@ export const useMacroStore = defineStore('Macro', () => {
     settings,
     actionGroups,
     pluginGroup,
+    actionGroupsOn,
+    findAction,
+    actionWarning,
     nodePrefix,
     catalogs,
     nodes,

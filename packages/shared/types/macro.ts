@@ -100,7 +100,7 @@ export interface Macro {
   face?: string
   /**
    * Face settings that have no field of their own above (`icon`, the colors,
-   * `stateAppearance`), keyed by section id: `text`, or a plugin's section.
+   * `stateAppearance`), keyed by setting id: `text`, or a plugin's own.
    */
   faceSettings?: Record<string, unknown>
 }

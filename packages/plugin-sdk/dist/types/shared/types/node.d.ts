@@ -1,5 +1,5 @@
 import type { OSPlatform } from '../platform';
-import type { ActionField, ActionStateInfo } from './action';
+import type { ActionLayout, ActionSetting, ActionStateInfo } from './action';
 import type { Availability, PluginSettingField } from './plugin';
 /** Identifies one Action Server process. Assigned by the node, stable for its lifetime. */
 export type NodeId = string;
@@ -10,7 +10,12 @@ export type NodeId = string;
 export interface ActionDescriptor {
     actionId: string;
     label: string;
-    actionFields: ActionField[];
+    /** What the user sets for each macro, in order. */
+    settings: ActionSetting[];
+    /** How the macro editor arranges the settings and the face. Absent: two columns, or one with no settings. */
+    layout?: ActionLayout;
+    /** The master runs it itself, so it belongs to no computer (Multi-Step). */
+    onMaster?: boolean;
     /**
      * What this action can report live, per parameter choice. The first entry
      * whose `when` matches the macro's parameters applies; none matching means

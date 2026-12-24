@@ -26,7 +26,7 @@ const action = defineAction({
   label: 'Set Clipboard',
   description: 'Put text on the clipboard.',
   icon: 'ic:baseline-content-paste',
-  actionFields: [
+  settings: [
     {
       key: 'text',
       label: 'Text',

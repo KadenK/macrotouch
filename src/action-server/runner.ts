@@ -1,4 +1,5 @@
 import type { ProtocolError } from '../../packages/shared/protocol'
+import type { ActionContext } from '../../packages/plugin-sdk'
 import type { PluginHost } from './plugin-host'
 import { redactSecrets } from './redact'
 import { createRunContext } from './plugin-context'
@@ -9,7 +10,8 @@ export type RunOutcome = { ok: true; value?: unknown } | { ok: false; error: Pro
 export async function run(
   host: PluginHost,
   actionId: string,
-  parameters?: Record<string, unknown>,
+  parameters: Record<string, unknown> | undefined,
+  runSteps: ActionContext['runSteps'],
 ): Promise<RunOutcome> {
   const item = host.get(actionId)
   if (!item)
@@ -63,7 +65,7 @@ export async function run(
       if (!handler) throw new Error('Action has no handler')
       const controller = new AbortController()
       const value = await withTimeout(
-        () => handler(parameters, createRunContext(item.ctx, controller.signal)),
+        () => handler(parameters, createRunContext(item.ctx, controller.signal, runSteps)),
         30000,
         'Action timed out',
         () => controller.abort(),

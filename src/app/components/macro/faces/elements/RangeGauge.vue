@@ -12,7 +12,29 @@
     <!-- A rounded bar, like Google Home's: the fill grows from the icon's end. -->
     <div v-else ref="bar" class="bar">
       <div class="bar-fill" :style="[barFillStyle, fillColor ? { background: fillColor } : {}]" />
-      <MacroIcon :icon="macro.icon" class="icon" :style="{ color: onFill ? colorToHex(macro.backgroundColor) : fg }" />
+      <MacroIcon
+        v-if="iconSlot !== 'none'"
+        :icon="macro.icon"
+        class="icon"
+        :class="{ 'icon--with-reading': valueSlot !== 'none' }"
+        :style="{ color: onFill ? colorToHex(macro.backgroundColor) : fg }"
+      />
+      <!-- Twice: in the foreground, and over the fill in the background color, so it stays readable across both. -->
+      <template v-if="valueSlot !== 'none'">
+        <div
+          v-for="part in ['base', 'fill']"
+          :key="part"
+          class="bar-reading"
+          :class="{ 'bar-reading--with-icon': iconSlot !== 'none' }"
+          :style="{
+            '--chars': readingText.length,
+            ...(part === 'fill' ? { color: colorToHex(macro.backgroundColor), clipPath: fillClip } : {}),
+          }"
+          :aria-hidden="part === 'fill' || undefined"
+        >
+          <span>{{ readingText }}</span>
+        </div>
+      </template>
     </div>
     <!-- Ring only: the icon and the reading share the centre or the gap at the bottom, stacked if they meet. -->
     <template v-if="layout === 'circular'">
@@ -23,9 +45,7 @@
         :class="[`slot--${slot.name}`, { 'slot--both': slot.icon && slot.value }]"
       >
         <MacroIcon v-if="slot.icon" :icon="macro.icon" class="icon" />
-        <span v-if="slot.value" class="reading" :style="{ '--fit': readingFit }">{{
-          idle ? '–' : (text ?? `${Math.round(value * 100)}%`)
-        }}</span>
+        <span v-if="slot.value" class="reading" :style="{ '--fit': readingFit }">{{ readingText }}</span>
       </div>
     </template>
     <FaceLabel v-if="showLabel" :name="macro.name" class="label" :class="{ 'label--top': layout === 'vertical' }" />
@@ -37,6 +57,7 @@ import FaceLabel from '../FaceLabel.vue'
 import MacroIcon from './MacroIcon.vue'
 import { colorToHex, type Macro } from '~~/packages/shared/types'
 import type { SliderLayout } from '~~/packages/shared/types/action'
+import type { RangeSlot } from '~/composables/useMacroFace'
 
 /**
  * A reading from 0 to 1 drawn as a bar (horizontal or vertical) or a ring open
@@ -50,10 +71,10 @@ const props = defineProps<{
   /** 0 to 1. */
   value: number
   layout: SliderLayout
-  /** Circular only: where the icon goes. */
-  iconSlot: 'bottom' | 'center'
-  /** Circular only: where the reading is written, if anywhere. */
-  valueSlot: 'none' | 'bottom' | 'center'
+  /** Where a ring puts the icon, if anywhere. A bar has it at its start, unless `none`. */
+  iconSlot: RangeSlot
+  /** Where a ring writes the reading, if anywhere. A bar has it at its end, unless `none`. */
+  valueSlot: RangeSlot
   showLabel: boolean
   /** Written in place of the percentage, e.g. `15.9 GB`. */
   text?: string
@@ -72,6 +93,13 @@ const slots = computed(() =>
     .map((name) => ({ name, icon: props.iconSlot === name, value: props.valueSlot === name }))
     .filter((slot) => slot.icon || slot.value),
 )
+const readingText = computed(() => (props.idle ? '–' : (props.text ?? `${Math.round(props.value * 100)}%`)))
+/** The part of a bar the fill covers. */
+const fillClip = computed(() => {
+  const rest = `${(1 - props.value) * 100}%`
+  return props.layout === 'vertical' ? `inset(${rest} 0 0 0)` : `inset(0 ${rest} 0 0)`
+})
+
 /** The icon sits on the fill once there is any, so it takes the background color to stay readable. */
 const onFill = computed(() => props.value > 0.12)
 
@@ -211,6 +239,66 @@ function arcPath(fraction: number): string {
   bottom: 1.1rem;
   left: 50%;
   translate: -50% 0;
+}
+
+/* On a bar: at the end away from the icon, or in the middle without one. */
+.bar-reading {
+  position: absolute;
+  inset: 0;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+
+  & span {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    translate: -50% -50%;
+  }
+}
+
+.range-gauge--horizontal .bar-reading {
+  font-size: min(1.75rem, calc((100cqw - 2rem) / (var(--chars) * 0.62)));
+}
+
+.range-gauge--vertical .bar-reading {
+  font-size: min(1.25rem, calc((min(100cqw, 4.5rem) - 0.8rem) / (var(--chars) * 0.62)));
+}
+
+.range-gauge--horizontal .bar-reading--with-icon {
+  font-size: min(1.5rem, calc((100cqw - 4.6rem) / (var(--chars) * 0.62)));
+
+  & span {
+    left: auto;
+    right: 1.1rem;
+    translate: 0 -50%;
+  }
+}
+
+.range-gauge--vertical .bar-reading--with-icon span {
+  top: 1.1rem;
+  translate: -50% 0;
+}
+
+/* A bar about as long as it is thick has no room for both side by side, so they stack. */
+@container (max-aspect-ratio: 8 / 5) {
+  .range-gauge--horizontal .icon--with-reading {
+    left: 50%;
+    top: 33%;
+    translate: -50% -50%;
+  }
+
+  .range-gauge--horizontal .bar-reading--with-icon {
+    font-size: min(1.1rem, calc((100cqw - 2.5rem) / (var(--chars) * 0.62)));
+
+    & span {
+      right: auto;
+      left: 50%;
+      top: 72%;
+      translate: -50% -50%;
+    }
+  }
 }
 
 /* Ring: the icon and reading sit in the centre or in the gap at the bottom. */

@@ -106,13 +106,14 @@ onMounted(() => {
   background: var(--color-surface);
   color: var(--color-text-label);
   cursor: pointer;
-  transition: background-color 0.1s ease, border-color 0.1s ease;
+  transition:
+    background-color 0.1s ease,
+    border-color 0.1s ease;
 
   &:hover {
     border-color: var(--color-primary);
     background: var(--color-primary-50);
   }
-
 }
 
 .icon-svg {

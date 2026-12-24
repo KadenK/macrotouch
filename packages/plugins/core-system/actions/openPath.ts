@@ -16,10 +16,10 @@ const action = defineAction({
   label: 'Open File or Folder',
   description: 'Open a file in its default app, or a folder in the file manager.',
   icon: 'ic:baseline-folder-open',
-  actionFields: [
+  settings: [
     {
       key: 'path',
-      label: 'File or folder',
+      label: 'File or Folder',
       type: ActionType.Filepath,
     },
   ],

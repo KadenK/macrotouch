@@ -177,7 +177,6 @@ const action = defineAction({
   label: 'Now Playing',
   description: 'Show the track that is playing: cover art, title and artist.',
   icon: 'ic:baseline-music-note',
-  actionFields: [],
   states: [{ kind: 'media', get: readNowPlaying }],
   execute(): void {},
 })

@@ -68,10 +68,10 @@ import { computed, ref } from 'vue'
 import type { Edges } from '~~/packages/shared/layout'
 import { useMacroStore } from '~/stores/macro'
 import MacroEditModal from './MacroEditModal.vue'
-import { idleFaceSetting, isIdle, useMacroFace, type MacroDisplayProps } from '~/composables/useMacroFace'
+import { idleFaceSetting, isIdle, previewEntry, useMacroFace, type MacroDisplayProps } from '~/composables/useMacroFace'
 import {
   colorToHex,
-  findActionState,
+  offeredStates,
   type ActionStateEntry,
   type ActionStateValue,
   type Macro,
@@ -133,16 +133,12 @@ const idleHidden = computed(() => {
   return idleFaceSetting(m).mode === 'hide' && isIdle(store.getActionState(m))
 })
 
-/** Editor only: the action's made-up `preview` reading, shaped like a live one, so faces draw it the same way. */
-const previewEntry = computed<ActionStateEntry | undefined>(() => {
+/** Editor only: the action's made-up `preview` reading. */
+const editorEntry = computed<ActionStateEntry | undefined>(() => {
   const m = macro.value
   if (mode !== 'edit' || !m?.actionId) return undefined
-  const nodeId = m.nodeId ?? store.localNode?.nodeId
-  const action = nodeId
-    ? store.catalogs[nodeId]?.groups.flatMap((group) => group.actions).find((item) => item.actionId === m.actionId)
-    : undefined
-  const preview = findActionState(action?.states, m.parameters, m.stateKind)?.preview
-  return preview === undefined || !nodeId ? undefined : { key: '', nodeId, value: preview, updatedAt: 0 }
+  const states = offeredStates(store.findAction(m.actionId, m.nodeId), m.parameters, store.findAction)
+  return previewEntry(states.find((state) => state.kind === m.stateKind) ?? states[0])
 })
 
 const displayProps = computed<MacroDisplayProps | undefined>(() => {
@@ -151,7 +147,7 @@ const displayProps = computed<MacroDisplayProps | undefined>(() => {
   return {
     macro: m,
     mode,
-    entry: mode === 'interact' ? store.getActionState(m) : previewEntry.value,
+    entry: mode === 'interact' ? store.getActionState(m) : editorEntry.value,
     // Labels follow the editor/remote setting.
     showLabel: mode === 'edit' ? store.settings.showEditorLabels : store.settings.showRemoteLabels,
   }

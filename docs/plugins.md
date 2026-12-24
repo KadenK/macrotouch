@@ -45,7 +45,7 @@ export default defineAction({
   id: 'hello',
   label: 'Say hello',
   icon: 'ic:baseline-chat',
-  actionFields: [{ key: 'name', label: 'Name', type: ActionType.String }],
+  settings: [{ key: 'name', label: 'Name', type: ActionType.String }],
   execute: (parameters, ctx) => {
     const name = String(parameters?.name ?? '').trim() || 'world'
     ctx.log.log(`Hello, ${name}!`)
@@ -86,21 +86,22 @@ src/
   index.ts         the server entry: definePlugin with the actions
   actions/         one file per action, named after its id
   utils/           helpers the actions or faces share
-  ui.ts            the UI entry: imports the faces and face settings
+  ui.ts            the UI entry: imports the elements below
   faces/           one file per face, a custom element
-  face-settings/   one file per setting of your own that a face adds to the macro editor
+  settings/        one file per control of your own for the macro editor, for an action or a face
+  layouts/         one file per layout of your own for an action's settings
 ```
 
-`faces/` and `face-settings/` run in the browser and `actions/` runs in Node, so a helper that both use can't import from Node. The plugin's own settings (an address, an API key) need no component: they are declared in the manifest, and MacroTouch draws their form.
+`faces/`, `settings/` and `layouts/` run in the browser and `actions/` runs in Node, so a helper that both use can't import from Node. Most plugins need none of the three: MacroTouch has controls and layouts for the usual settings, and draws the form for the plugin's own settings (an address, an API key) from the manifest.
 
-A plugin with faces has a second bundle. Each file in `faces/` and `face-settings/` registers its element with `customElements.define`, and `src/ui.ts` imports them:
+A plugin with any of them has a second bundle. Each of those files registers its element with `customElements.define`, and `src/ui.ts` imports them:
 
 ```ts
 import './faces/counter'
-import './face-settings/digits'
+import './settings/digits'
 ```
 
-Declare `"ui": "ui.mjs"` and the `faces` in the manifest, and build both files:
+Declare `"ui": "ui.mjs"`, and any `faces`, in the manifest, and build both files:
 
 ```json
 "scripts": {
@@ -110,7 +111,7 @@ Declare `"ui": "ui.mjs"` and the `faces` in the manifest, and build both files:
 }
 ```
 
-See [Faces](plugin-system.md#faces) for writing the elements. This layout is a convention: MacroTouch only loads the bundled files. The built-in plugins follow it too, without `src/` since they are bundled with the app.
+See [Faces](plugin-system.md#faces) and [Your own controls and layouts](plugin-system.md#your-own-controls-and-layouts) for writing the elements. This layout is a convention: MacroTouch only loads the bundled files. The built-in plugins follow it too, without `src/` since they are bundled with the app.
 
 ## Install it
 

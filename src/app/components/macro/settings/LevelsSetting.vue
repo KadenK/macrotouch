@@ -1,43 +1,55 @@
 <template>
-  <div class="levels">
-    <div v-for="(level, i) in levels" :key="i" class="level-row">
-      <select
-        class="text-input direction"
-        :value="level.below ? 'below' : 'above'"
-        :aria-label="`Level ${i + 1} direction`"
-        @change="update(i, { below: ($event.target as HTMLSelectElement).value === 'below' })"
-      >
-        <option value="above">At or above</option>
-        <option value="below">At or below</option>
-      </select>
-      <span class="percent">
-        <input
-          type="number"
-          class="text-input"
-          min="0"
-          max="100"
-          :value="Math.round(level.at * 100)"
-          :aria-label="`Level ${i + 1} percentage`"
-          @change="setPercent(i, ($event.target as HTMLInputElement).valueAsNumber)"
+  <div class="levels" role="group" aria-label="Change color when">
+    <span class="form-label">Change Color When</span>
+    <div v-if="levels.length" class="level-rows">
+      <div v-for="(level, i) in levels" :key="i" class="level-row">
+        <select
+          class="text-input direction"
+          :value="level.below ? 'below' : 'above'"
+          :aria-label="`Level ${i + 1} direction`"
+          @change="update(i, { below: ($event.target as HTMLSelectElement).value === 'below' })"
+        >
+          <option value="above">Above</option>
+          <option value="below">Below</option>
+        </select>
+        <span class="percent">
+          <input
+            type="number"
+            class="text-input"
+            min="0"
+            max="100"
+            :value="Math.round(level.at * 100)"
+            :aria-label="`Level ${i + 1} percentage`"
+            @change="setPercent(i, ($event.target as HTMLInputElement).valueAsNumber)"
+          />
+          %
+        </span>
+        <ColorInput
+          small
+          :label="`Level ${i + 1} color`"
+          :model-value="colorToHex(level.color)"
+          @update:model-value="update(i, { color: colorFromHex($event) })"
         />
-        %
-      </span>
-      <ColorInput
-        :model-value="colorToHex(level.color)"
-        @update:model-value="update(i, { color: colorFromHex($event) })"
-      />
-      <button type="button" class="link-btn" :aria-label="`Remove level ${i + 1}`" @click="remove(i)">Remove</button>
+        <IconButton
+          icon="ic:baseline-close"
+          :icon-size="16"
+          :size="24"
+          :aria-label="`Remove level ${i + 1}`"
+          @click="remove(i)"
+        />
+      </div>
     </div>
-    <p v-if="!levels.length" class="empty">The fill keeps the foreground color.</p>
-    <button type="button" class="small-btn" @click="add">Add Level</button>
+    <p v-else class="empty">It always has the foreground color.</p>
+    <button type="button" class="small-btn" @click="add">Add Color</button>
   </div>
 </template>
 
 <script lang="ts" setup>
 import ColorInput from '~/components/input/colorInput.vue'
+import IconButton from '~/components/ui/IconButton.vue'
 import { colorFromHex, colorToHex } from '~~/packages/shared/types'
 import type { ColorLevel, ColorLevelsSetting } from '~~/packages/shared/types/plugin'
-import type { FaceSettingProps } from '~/composables/useMacroFace'
+import { startingLevels, type FaceSettingProps } from '~/composables/useMacroFace'
 
 /**
  * The `levels` face setting: colors a range's fill takes past set points,
@@ -49,18 +61,10 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<FaceSettingProps>()
 const faceSettings = defineModel<Record<string, unknown> | undefined>('faceSettings')
 
-const saved = faceSettings.value?.levels as Partial<ColorLevelsSetting> | undefined
-const custom = ref(saved?.custom === true)
+const starting = startingLevels(props.macro, props.state)
+const custom = ref(starting.custom === true)
 // A plain-JSON copy: the catalog is a reactive store proxy, which structuredClone refuses.
-const levels = ref<ColorLevel[]>(
-  JSON.parse(
-    JSON.stringify(
-      custom.value
-        ? (saved?.levels ?? [])
-        : (props.state?.defaultLevels ?? (Array.isArray(saved?.levels) ? saved.levels : [])),
-    ),
-  ),
-)
+const levels = ref<ColorLevel[]>(JSON.parse(JSON.stringify(starting.levels)))
 
 function update(i: number, change: Partial<ColorLevel>) {
   levels.value = levels.value.map((level, j) => (j === i ? { ...level, ...change } : level))
@@ -96,6 +100,13 @@ watch(
 
 <style scoped>
 .levels {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.level-rows {
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -120,16 +131,7 @@ watch(
 }
 
 .percent input {
-  width: 4.5rem;
-}
-
-.link-btn {
-  background: none;
-  border: none;
-  padding: 0;
-  color: var(--color-text-subtle);
-  font-size: 0.8rem;
-  cursor: pointer;
+  width: 5.5rem;
 }
 
 .empty {

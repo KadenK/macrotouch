@@ -51,9 +51,9 @@ model {
       technology 'pages/editor/devices.vue'
     }
 
-    imageCrop = ui 'ImageCropModal' {
-      description 'Dialog for choosing a macro image, then cropping and zooming it for the macro\'s shape'
-      technology 'components/macro/ImageCropModal.vue'
+    imageCrop = ui 'IconPickerModal' {
+      description 'Dialog for choosing a macro\'s icon: a library icon, text, or an uploaded image cropped and zoomed for the macro\'s shape'
+      technology 'components/iconPicker/IconPickerModal.vue'
     }
 
     macroImages = module 'MacroImages' {
@@ -73,7 +73,7 @@ model {
     macroEditor -[call]-> store 'read, upsertMacro()'
     macroEditor -[call]-> faces 'useMacroFace(face, stateKind), faceSettingsFor(face)'
     macroEditor -[call]-> ws 'send(list-options)'
-    macroEditor -[call]-> imageCrop 'open(file)'
+    macroEditor -[call]-> imageCrop 'open(macro)'
     imageCrop -[call]-> macroImages 'upload(file), bake(id, span, crop)'
     screens -[call]-> faces 'display(macro)'
     pluginsPage -[call]-> store 'read plugins and catalogs, updatePlugin()'

@@ -4,8 +4,9 @@ views "4. Flows" {
     variant sequence
     title 'Set a Macro Image'
 
-    user -> macrotouch.editor.macroEditor 'picks an image file'
-    macrotouch.editor.macroEditor -> macrotouch.editor.imageCrop 'open(file)'
+    user -> macrotouch.editor.macroEditor 'clicks the icon'
+    macrotouch.editor.macroEditor -> macrotouch.editor.imageCrop 'open(macro)'
+    user -> macrotouch.editor.imageCrop 'picks an image file'
     macrotouch.editor.imageCrop -> macrotouch.editor.macroImages 'upload(file)'
     macrotouch.editor.macroImages -> macrotouch.master.http 'POST /api/macro-image'
     macrotouch.master.http -> macrotouch.master.imageStore 'save(upload)'

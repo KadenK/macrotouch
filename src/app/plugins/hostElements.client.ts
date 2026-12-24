@@ -125,8 +125,8 @@ export default defineNuxtPlugin(() => {
     () => store.plugins,
     async (plugins) => {
       const current = ++generation
-      const eligible = Object.values(plugins).filter((p) => p.enabled && p.uiUrl && p.faces?.length)
-      // A custom element tag can't be redefined, so new face code for an
+      const eligible = Object.values(plugins).filter((p) => p.enabled && p.uiUrl)
+      // A custom element tag can't be redefined, so new code for an
       // already-loaded plugin only takes effect after a reload.
       if (eligible.some((p) => loadedUrl.has(p.id) && loadedUrl.get(p.id) !== p.uiUrl)) {
         window.location.reload()
@@ -143,7 +143,7 @@ export default defineNuxtPlugin(() => {
               import(/* @vite-ignore */ url)
                 .then(() => true)
                 .catch((error) => {
-                  console.warn(`[faces] Failed to load ${url}`, error)
+                  console.warn(`[plugins] Failed to load ${url}`, error)
                   return false
                 }),
             )

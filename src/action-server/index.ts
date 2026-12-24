@@ -1,3 +1,4 @@
+import { errorText } from '../../packages/shared/errors'
 import { DEFAULT_MASTER } from '../../packages/shared/websocket'
 import { connectToMaster, nodeId } from './master-link'
 import { StateMonitor } from './monitor'
@@ -22,6 +23,7 @@ const link = connectToMaster(url, host, {
       host,
       msg.actionId,
       msg.value === undefined ? msg.parameters : { ...msg.parameters, value: msg.value },
+      (key) => link.runSteps(msg.requestId, key),
     ).then((outcome) => {
       link.sendResult({
         type: 'action-result',
@@ -32,6 +34,17 @@ const link = connectToMaster(url, host, {
       monitor.refresh(msg.actionId)
     }),
   onWatch: (msg) => monitor.setWatched(msg.actions),
+  onRead: (msg) =>
+    void monitor.readOnce(msg.actionId, msg.parameters, msg.kind).then(
+      (value) => link.sendResult({ type: 'action-result', requestId: msg.requestId, ok: true, value }),
+      (error) =>
+        link.sendResult({
+          type: 'action-result',
+          requestId: msg.requestId,
+          ok: false,
+          error: { code: 'plugin-error', message: errorText(error) },
+        }),
+    ),
 })
 
 host.onReload((id, before) => monitor.pluginReload(id, before))

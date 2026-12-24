@@ -4,7 +4,7 @@
       :id="inputId"
       type="text"
       :value="displayValue"
-      class="input-field"
+      class="text-input"
       placeholder="Press keys to set combo"
       @input="onTextInput"
       @keydown="onKeyDown"
@@ -196,12 +196,8 @@ const onBlur = () => {
   gap: 0.35rem;
 }
 
-.input-field {
+.text-input {
   width: 100%;
-  padding: 0.5rem;
-  border: var(--border-width, 1px) solid var(--v-border-color, #ccc);
-  border-radius: 4px;
-  background-color: var(--v-bg-input, #fff);
 }
 
 .clear-button {

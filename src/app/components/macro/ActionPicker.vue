@@ -13,7 +13,7 @@
     >
       <Icon v-if="selected?.action.icon" :name="selected.action.icon" class="icon" />
       <span class="trigger-text">
-        <span>{{
+        <span class="label">{{
           selected ? selected.action.label : modelValue ? `${modelValue} — Action unavailable` : '(None)'
         }}</span>
         <span v-if="selected" class="secondary"
@@ -107,6 +107,8 @@ const open = ref(false)
 const query = ref('')
 const highlight = ref('')
 const panelStyle = ref<Record<string, string>>({})
+/** Less room than this below the trigger, and the list opens above it if there is more there. */
+const COMFORTABLE_HEIGHT = 320
 const listId = `action-picker-${useId()}`
 const optionId = (id: string) => `${listId}-option-${encodeURIComponent(id)}`
 const activeId = computed(() => optionId(highlight.value))
@@ -148,12 +150,14 @@ const selectableIds = computed(() => [
 function positionPanel() {
   const rect = trigger.value?.getBoundingClientRect()
   if (!rect) return
-  const availableBelow = Math.max(80, window.innerHeight - rect.bottom - 8)
+  const below = window.innerHeight - rect.bottom - 8
+  const above = rect.top - 8
+  const opensUp = below < COMFORTABLE_HEIGHT && above > below
   panelStyle.value = {
-    top: `${rect.bottom + 4}px`,
+    ...(opensUp ? { bottom: `${window.innerHeight - rect.top + 4}px` } : { top: `${rect.bottom + 4}px` }),
     left: `${rect.left}px`,
     width: `${rect.width}px`,
-    maxHeight: `${availableBelow}px`,
+    maxHeight: `${Math.max(80, opensUp ? above : below)}px`,
   }
 }
 async function openPicker(initial = '') {
@@ -260,8 +264,19 @@ onBeforeUnmount(() => {
 .trigger-text {
   display: flex;
   flex: 1;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
   min-width: 0;
-  flex-direction: column;
+}
+.trigger-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* When both don't fit, the plugin's name gives way first. */
+.trigger-text > .secondary {
+  flex-shrink: 1000;
 }
 .secondary {
   color: var(--color-text-faint);

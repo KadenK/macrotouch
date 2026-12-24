@@ -51,7 +51,6 @@
       </div>
     </template>
   </Modal>
-
 </template>
 
 <script lang="ts" setup>
@@ -134,7 +133,6 @@ function saveScreen() {
   emit('saved', screenData.id)
   isOpen.value = false
 }
-
 </script>
 
 <style scoped lang="postcss">
@@ -145,5 +143,4 @@ function saveScreen() {
 .form-actions--end {
   justify-content: flex-end;
 }
-
 </style>

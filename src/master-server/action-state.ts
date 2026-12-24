@@ -1,7 +1,15 @@
 import type { ActionStateMessage, WatchActions } from '../../packages/shared/protocol'
-import type { ActionStateEntry, ActionStateKey, MacroState, WatchedAction } from '../../packages/shared/types'
-import { actionStateKey } from '../../packages/shared/types/actionState'
+import type {
+  ActionStateEntry,
+  ActionStateKey,
+  ActionStateReading,
+  MacroState,
+  WatchedAction,
+} from '../../packages/shared/types'
+import { macroStateSource, type MacroStateSource } from '../../packages/shared/types/steps'
 import type { ActionServerRegistry, NodeSocket } from './action-server-registry'
+
+type ProgressSource = Extract<MacroStateSource, { from: 'progress' }>
 
 /**
  * Decides which actions each Action Server watches, and relays what they report.
@@ -14,30 +22,35 @@ import type { ActionServerRegistry, NodeSocket } from './action-server-registry'
  * Every reading goes to every remote. The latest reading of each watched
  * action is kept, in memory only, so a remote that connects later gets it
  * in its snapshot; it is dropped once the action stops being watched or its
- * node disconnects.
+ * node disconnects. A Multi-Step macro showing its progress is the exception:
+ * the master runs the steps, so it makes those readings itself.
  */
 export class ActionStateHub {
   /** The latest reading of each watched action. */
   private cache = new Map<ActionStateKey, ActionStateEntry>()
   /** What each node was last told to watch. */
   private watching = new Map<NodeSocket, Set<ActionStateKey>>()
+  /** The macros on viewed screens that show their run's progress, by key. */
+  private progress = new Map<ActionStateKey, ProgressSource>()
 
   constructor(
     private readonly nodes: ActionServerRegistry,
     private readonly getState: () => MacroState,
     private readonly viewedScreens: () => Iterable<string>,
     private readonly sendToControllers: (msg: ActionStateMessage) => void,
+    private readonly readProgress: (macroId: string, kind: ProgressSource['kind']) => ActionStateReading,
   ) {}
 
   /** The latest reading of each watched action, or `undefined` when no node is connected to produce any. */
   snapshot(): Record<ActionStateKey, ActionStateEntry> | undefined {
-    if (!this.nodes.hasAny()) return undefined
+    if (!this.nodes.hasAny() && !this.cache.size) return undefined
     return Object.fromEntries(this.cache)
   }
 
   recompute(): void {
     const { screens, macros } = this.getState()
     const wanted = new Map<NodeSocket, Map<ActionStateKey, WatchedAction>>()
+    const progress = new Map<ActionStateKey, ProgressSource>()
 
     for (const screenId of new Set(this.viewedScreens())) {
       const screen = screens[screenId]
@@ -45,21 +58,31 @@ export class ActionStateHub {
       for (const row of screen.macroRows) {
         for (const macroId of row.macrosIds) {
           const macro = macroId ? macros[macroId] : undefined
-          if (!macro?.actionId) continue
-          const socket = this.nodes.findStateful(macro.actionId, macro.parameters, macro.nodeId)
+          const source = macro && macroStateSource(macro)
+          if (!source) continue
+          if (source.from === 'progress') {
+            progress.set(source.key, source)
+            continue
+          }
+          const { key, actionId, parameters, nodeId, kind } = source
+          const socket = this.nodes.findStateful(actionId, parameters, nodeId)
           if (!socket) continue
-          const key = actionStateKey(macro.actionId, macro.parameters, macro.nodeId, macro.stateKind)
           let list = wanted.get(socket)
           if (!list) wanted.set(socket, (list = new Map()))
           list.set(key, {
             key,
-            actionId: macro.actionId,
-            ...(macro.parameters ? { parameters: macro.parameters } : {}),
-            ...(macro.stateKind ? { kind: macro.stateKind } : {}),
+            actionId,
+            ...(parameters ? { parameters } : {}),
+            ...(kind ? { kind } : {}),
           })
         }
       }
     }
+
+    for (const key of this.progress.keys()) if (!progress.has(key)) this.cache.delete(key)
+    const added = [...progress.values()].filter((source) => !this.progress.has(source.key))
+    this.progress = progress
+    this.sendProgress(added)
 
     // Nodes that disconnected: their readings can no longer be trusted.
     const live = new Set(this.nodes.sockets())
@@ -92,6 +115,23 @@ export class ActionStateHub {
     if (!accepted.length) return
     for (const entry of accepted) this.cache.set(entry.key, entry)
     this.sendToControllers({ type: 'action-state', states: accepted })
+  }
+
+  /** A macro's run started, moved on or ended. */
+  progressChanged(macroId: string): void {
+    this.sendProgress([...this.progress.values()].filter((source) => source.macroId === macroId))
+  }
+
+  private sendProgress(sources: ProgressSource[]): void {
+    if (!sources.length) return
+    const states = sources.map(({ key, macroId, kind }) => ({
+      key,
+      nodeId: 'master',
+      value: this.readProgress(macroId, kind),
+      updatedAt: Date.now(),
+    }))
+    for (const entry of states) this.cache.set(entry.key, entry)
+    this.sendToControllers({ type: 'action-state', states })
   }
 
   /** Clear a departed node's readings, and tell remotes they are now unknown. */

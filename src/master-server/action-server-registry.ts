@@ -2,6 +2,7 @@ import type { ActionServerHello } from '../../packages/shared/protocol'
 import type { ActionCatalog, NodeId, NodeInfo } from '../../packages/shared/types/node'
 import { isSelectable } from '../../packages/shared/types/plugin'
 import { findActionState } from '../../packages/shared/types/action'
+import { AUTOMATION_GROUP } from './step-runner'
 
 export type NodeSocket = {
   readyState: number
@@ -50,6 +51,11 @@ export class ActionServerRegistry {
     return undefined
   }
 
+  /** The node a target names, or the local one when it names none. */
+  find(id: string | undefined) {
+    return id === undefined ? this.getLocal() : this.getById(id)
+  }
+
   infos(): NodeInfo[] {
     return [...this.nodes.values()].map(({ info }) => info)
   }
@@ -65,7 +71,7 @@ export class ActionServerRegistry {
 
   /** The first connected node that can report state for `actionId` run with `parameters`. */
   findStateful(actionId: string, parameters?: Record<string, unknown>, nodeId?: string): NodeSocket | undefined {
-    const target = nodeId === undefined ? this.getLocal() : this.getById(nodeId)
+    const target = this.find(nodeId)
     for (const [socket, { catalog }] of this.nodes) {
       if (socket !== target?.socket || socket.readyState !== 1) continue
       const found = catalog.groups.some(
@@ -83,10 +89,11 @@ export class ActionServerRegistry {
     return undefined
   }
 
-  /** One catalog per connected node. */
+  /** One catalog per connected node, each with the actions the master runs itself at the end. */
   catalogs(): Record<NodeId, ActionCatalog> {
     const catalogs: Record<NodeId, ActionCatalog> = {}
-    for (const { info, catalog } of this.nodes.values()) catalogs[info.nodeId] = catalog
+    for (const { info, catalog } of this.nodes.values())
+      catalogs[info.nodeId] = { groups: [...catalog.groups, AUTOMATION_GROUP] }
     return catalogs
   }
 

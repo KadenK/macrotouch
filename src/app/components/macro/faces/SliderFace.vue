@@ -5,14 +5,14 @@
     :class="{ 'slider-face--live': interactive }"
     :macro="macro"
     :value="shown"
-    :layout="layout"
-    :icon-slot="setting.iconSlot"
-    :value-slot="setting.valueSlot"
+    :layout="look.style"
+    :icon-slot="look.iconSlot"
+    :value-slot="look.valueSlot"
     :show-label="showLabel"
     :text="text"
     :fill-color="fillColor"
     role="slider"
-    :aria-orientation="layout === 'vertical' ? 'vertical' : 'horizontal'"
+    :aria-orientation="look.style === 'vertical' ? 'vertical' : 'horizontal'"
     aria-valuemin="0"
     aria-valuemax="100"
     :aria-valuenow="Math.round(shown * 100)"
@@ -28,12 +28,7 @@ import RangeGauge from './elements/RangeGauge.vue'
 import { colorToHex } from '~~/packages/shared/types'
 import { rangeText, rangeValue } from '~~/packages/shared/types/action'
 import { colorLevels, levelColor } from '~~/packages/shared/types/plugin'
-import {
-  resolveRangeLayout,
-  sliderFaceSetting,
-  type MacroDisplayEmits,
-  type MacroDisplayProps,
-} from '~/composables/useMacroFace'
+import { rangeLook, type MacroDisplayEmits, type MacroDisplayProps } from '~/composables/useMacroFace'
 
 /**
  * A reading from 0 to 1 the user can set: a bar or a ring ({@link RangeGauge})
@@ -43,8 +38,7 @@ import {
 const props = defineProps<MacroDisplayProps>()
 const emit = defineEmits<MacroDisplayEmits>()
 
-const setting = computed(() => sliderFaceSetting(props.macro))
-const layout = computed(() => resolveRangeLayout(setting.value, props.macro.span, 'horizontal'))
+const look = computed(() => rangeLook('slider', props.macro))
 const interactive = computed(() => props.mode === 'interact')
 
 /** Bars and ring are drawn against this; the user's value wins while dragging and briefly after. */
@@ -60,7 +54,7 @@ const reading = computed(() => rangeValue(props.entry?.value) ?? (props.mode ===
 const shown = computed(() => (dragging.value || now.value < holdUntil.value ? local.value : reading.value))
 /** The reading's own text when chosen and given, but not while dragging, when it would lag behind. */
 const text = computed(() =>
-  setting.value.show === 'text' && shown.value === reading.value ? rangeText(props.entry?.value) : undefined,
+  look.value.show === 'text' && shown.value === reading.value ? rangeText(props.entry?.value) : undefined,
 )
 const fillColor = computed(() => {
   const color = levelColor(colorLevels(props.macro), shown.value)

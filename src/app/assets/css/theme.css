@@ -290,19 +290,26 @@ p {
   gap: 0.5rem;
 }
 
-.form-group>label {
+.form-group>label,
+.form-label {
   font-weight: 600;
   font-size: 0.9rem;
   color: var(--color-text-label);
 }
 
 .text-input {
+  box-sizing: border-box;
   padding: 0.5rem 0.75rem;
   border: var(--border-width) solid var(--color-input-border);
   border-radius: 4px;
   font-size: 0.95rem;
   color: var(--color-text-strong);
   background: var(--color-input-bg);
+}
+
+/* Inputs and dropdowns side by side in a form are the same height. */
+.modal-body .text-input {
+  min-height: 2.5rem;
 }
 
 .text-input:focus {
@@ -312,7 +319,7 @@ p {
 }
 
 .number-input {
-  width: 5rem;
+  width: 6.5rem;
   text-align: center;
 }
 

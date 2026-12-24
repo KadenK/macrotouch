@@ -5,7 +5,7 @@ const action = defineAction({
   label: 'Shell Command',
   description: 'Run a shell command.',
   icon: 'ic:baseline-terminal',
-  actionFields: [
+  settings: [
     {
       key: 'command',
       label: 'Command',
@@ -15,7 +15,8 @@ const action = defineAction({
   async execute(parameters, ctx) {
     const command = parameters?.command
     if (!command || typeof command !== 'string') throw new Error('Missing or invalid command parameter')
-    await ctx.exec(command)
+    // The output is what an If step can check. Its start is plenty for that.
+    return (await ctx.exec(command)).trim().slice(0, 10_000)
   },
 })
 

@@ -1,18 +1,9 @@
 <template>
-  <div class="color-row">
-    <div class="form-group">
-      <label>Foreground Color</label>
-      <ColorInput v-model="foreground" />
-    </div>
-    <div class="form-group">
-      <label>Background Color</label>
-      <ColorInput v-model="background" />
-    </div>
-  </div>
+  <ColorPairInput v-model:foreground="foreground" v-model:background="background" />
 </template>
 
 <script lang="ts" setup>
-import ColorInput from '~/components/input/colorInput.vue'
+import ColorPairInput from '~/components/input/ColorPairInput.vue'
 import { colorFromHex, colorToHex } from '~~/packages/shared/types'
 import type { BaseFaceSettings, FaceSettingProps } from '~/composables/useMacroFace'
 
@@ -30,11 +21,3 @@ const background = computed({
   set: (hex) => (base.value = { ...base.value, backgroundColor: colorFromHex(hex) }),
 })
 </script>
-
-<style scoped lang="postcss">
-.color-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem 1.5rem;
-}
-</style>

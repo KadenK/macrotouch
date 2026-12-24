@@ -1,118 +1,140 @@
-import type { ActionStateValue } from '../../packages/shared/types/actionState'
 import { randomUUID } from 'node:crypto'
 import type { ActionResult, ListOptions, ProtocolError, RunAction, TestPlugin } from '../../packages/shared/protocol'
-import type { Macro } from '../../packages/shared/types'
+import type { ActionStateReading, ActionStateValue } from '../../packages/shared/types/actionState'
+import type { ActionStateKind } from '../../packages/shared/types/action'
+import type { ActionTarget } from '../../packages/shared/types/steps'
 import { isRunnable } from '../../packages/shared/types/plugin'
 import type { ActionServerRegistry, NodeSocket } from './action-server-registry'
 
-type Pending = { client: NodeSocket; node: NodeSocket; requestId: string; timer: ReturnType<typeof setTimeout> }
+/** How a request to an action server ended. */
+export type Outcome<T = unknown> = { ok: true; value?: T } | { ok: false; error: ProtocolError }
 
+/** What an action being run belongs to, so the steps in its own settings can be found again (`run-steps`). */
+export interface RunOwner {
+  macroId: string
+  parameters?: Record<string, unknown>
+}
+
+type Pending = {
+  node: NodeSocket
+  /** Who asked. Absent for the master's own requests, which outlive any one device. */
+  client?: NodeSocket
+  owner?: RunOwner
+  timer: ReturnType<typeof setTimeout>
+  settle: (outcome: Outcome) => void
+}
+
+const failed = (code: ProtocolError['code'], message: string, details?: unknown): Outcome<never> => ({
+  ok: false,
+  error: { code, message, ...(details === undefined ? {} : { details }) },
+})
+
+/** Sends requests to action servers and matches up their answers. */
 export class ActionRouter {
   private pending = new Map<string, Pending>()
 
   constructor(private readonly nodes: ActionServerRegistry) {}
 
-  trigger(macro: Macro, requestId: string, client: NodeSocket, value?: ActionStateValue): void {
-    if (!macro.actionId) return
-
-    const fail = (error: ProtocolError) => this.send(client, { type: 'action-result', requestId, ok: false, error })
-    const node = macro.nodeId === undefined ? this.nodes.getLocal() : this.nodes.getById(macro.nodeId)
-    if (!node) {
-      fail({ code: 'node-offline', message: 'No action server is connected' })
-      return
-    }
-    const group = node.catalog.groups.find((item) => item.actions.some((action) => action.actionId === macro.actionId))
-    const action = group?.actions.find((item) => item.actionId === macro.actionId)
-    if (!group || !action) {
-      fail({ code: 'unknown-action', message: `Action ${macro.actionId} is not in the node catalog` })
-      return
-    }
+  /** Run an action on the computer it names (the local one if none). Never rejects. */
+  async run(
+    target: ActionTarget,
+    options: { value?: ActionStateValue; client?: NodeSocket; owner?: RunOwner } = {},
+  ): Promise<Outcome> {
+    const node = this.nodes.find(target.nodeId)
+    if (!node) return failed('node-offline', 'No action server is connected')
+    const group = node.catalog.groups.find((item) => item.actions.some((action) => action.actionId === target.actionId))
+    const action = group?.actions.find((item) => item.actionId === target.actionId)
+    if (!group || !action)
+      return failed('unknown-action', `Action ${target.actionId} is not available on that computer`)
     const availability = !isRunnable(group.availability) ? group.availability : action.availability
-    if (availability && !isRunnable(availability) && !['not-ready', 'not-configured'].includes(availability.status)) {
-      fail({
-        code: availability.status === 'unsupported-platform' ? 'unsupported-platform' : 'action-unavailable',
-        message: availability.message ?? 'Action is unavailable',
-        details: availability,
-      })
-      return
-    }
-
-    if (!this.hasCapacity(client, node.socket, requestId)) return
-    const routedId = randomUUID()
-    const timer = setTimeout(() => this.pending.delete(routedId), 60_000)
-    timer.unref()
-    this.pending.set(routedId, { client, node: node.socket, requestId, timer })
-    const message: RunAction = {
+    if (availability && !isRunnable(availability) && !['not-ready', 'not-configured'].includes(availability.status))
+      return failed(
+        availability.status === 'unsupported-platform' ? 'unsupported-platform' : 'action-unavailable',
+        availability.message ?? 'Action is unavailable',
+        availability,
+      )
+    const message: Omit<RunAction, 'requestId'> = {
       type: 'run-action',
-      requestId: routedId,
-      actionId: macro.actionId,
-      parameters: macro.parameters,
-      ...(value === undefined ? {} : { value }),
+      actionId: action.actionId,
+      parameters: target.parameters,
+      ...(options.value === undefined ? {} : { value: options.value }),
     }
-    node.socket.send(JSON.stringify(message))
+    return this.request(node.socket, message, options)
+  }
+
+  /** Read an action's live state once, whether or not anyone is watching it. Never rejects. */
+  async readState(target: ActionTarget, kind?: ActionStateKind): Promise<Outcome<ActionStateReading>> {
+    const node = this.nodes.find(target.nodeId)
+    if (!node) return failed('node-offline', 'No action server is connected')
+    return (await this.request(node.socket, {
+      type: 'read-state',
+      actionId: target.actionId,
+      parameters: target.parameters,
+      kind,
+    })) as Outcome<ActionStateReading>
   }
 
   /** Send an editor's request to the node it names (or the local one), and its `action-result` back. */
-  forward(message: ListOptions | TestPlugin, client: NodeSocket): void {
-    const node = message.nodeId === undefined ? this.nodes.getLocal() : this.nodes.getById(message.nodeId)
-    if (!node) {
-      this.send(client, {
-        type: 'action-result',
-        requestId: message.requestId,
-        ok: false,
-        error: { code: 'node-offline', message: 'Action server is offline' },
-      })
-      return
-    }
-    if (!this.hasCapacity(client, node.socket, message.requestId)) return
-    const requestId = randomUUID()
-    const timer = setTimeout(() => this.pending.delete(requestId), 60_000)
-    timer.unref()
-    this.pending.set(requestId, { client, node: node.socket, requestId: message.requestId, timer })
-    node.socket.send(JSON.stringify({ ...message, requestId }))
+  async forward(message: ListOptions | TestPlugin, client: NodeSocket): Promise<void> {
+    const node = this.nodes.find(message.nodeId)
+    const outcome = node
+      ? await this.request(node.socket, message, { client })
+      : failed('node-offline', 'Action server is offline')
+    this.reply(client, message.requestId, outcome)
   }
 
-  result(node: NodeSocket, message: ActionResult): void {
-    const pending = this.pending.get(message.requestId)
-    if (!pending || pending.node !== node) return
-    clearTimeout(pending.timer)
-    this.pending.delete(message.requestId)
-    this.send(pending.client, { ...message, requestId: pending.requestId })
+  /** Answer a client's request. */
+  reply(client: NodeSocket, requestId: string, outcome: Outcome): void {
+    const message: ActionResult = { type: 'action-result', requestId, ...outcome }
+    if (client.readyState === 1) client.send(JSON.stringify(message))
+  }
+
+  result(node: NodeSocket, { requestId, type: _type, ...outcome }: ActionResult): void {
+    if (this.pending.get(requestId)?.node === node) this.settle(requestId, outcome)
+  }
+
+  /** What a run still going on `node` belongs to. Undefined for any other node, or once it has ended. */
+  runOwner(node: NodeSocket, runId: string): RunOwner | undefined {
+    const pending = this.pending.get(runId)
+    return pending?.node === node ? pending.owner : undefined
   }
 
   disconnect(socket: NodeSocket): void {
-    for (const [id, pending] of this.pending) {
-      if (pending.client !== socket && pending.node !== socket) continue
-      clearTimeout(pending.timer)
-      this.pending.delete(id)
-      if (pending.node === socket && pending.client !== socket)
-        this.send(pending.client, {
-          type: 'action-result',
-          requestId: pending.requestId,
-          ok: false,
-          error: { code: 'node-offline', message: 'Action server disconnected' },
-        })
-    }
+    for (const [id, pending] of this.pending)
+      if (pending.client === socket || pending.node === socket)
+        this.settle(id, failed('node-offline', 'Action server disconnected'))
   }
 
-  private hasCapacity(client: NodeSocket, node: NodeSocket, requestId: string): boolean {
+  private request(
+    node: NodeSocket,
+    message: object,
+    { client, owner }: { client?: NodeSocket; owner?: RunOwner } = {},
+  ): Promise<Outcome> {
     let clientCount = 0
     let nodeCount = 0
     for (const pending of this.pending.values()) {
-      if (pending.client === client) clientCount++
+      if (client && pending.client === client) clientCount++
       if (pending.node === node) nodeCount++
     }
-    if (clientCount < 32 && nodeCount < 128) return true
-    this.send(client, {
-      type: 'action-result',
-      requestId,
-      ok: false,
-      error: { code: 'action-failed', message: 'Too many requests in flight' },
+    if (clientCount >= 32 || nodeCount >= 128)
+      return Promise.resolve(failed('action-failed', 'Too many requests in flight'))
+    return new Promise((settle) => {
+      const requestId = randomUUID()
+      const timer = setTimeout(
+        () => this.settle(requestId, failed('action-failed', 'The action server did not answer')),
+        60_000,
+      )
+      timer.unref()
+      this.pending.set(requestId, { node, client, owner, timer, settle })
+      node.send(JSON.stringify({ ...message, requestId }))
     })
-    return false
   }
 
-  private send(socket: NodeSocket, message: ActionResult): void {
-    if (socket.readyState === 1) socket.send(JSON.stringify(message))
+  private settle(requestId: string, outcome: Outcome): void {
+    const pending = this.pending.get(requestId)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.pending.delete(requestId)
+    pending.settle(outcome)
   }
 }

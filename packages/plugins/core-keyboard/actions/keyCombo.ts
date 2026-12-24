@@ -358,7 +358,7 @@ const action = defineAction({
   label: 'Key Combo',
   description: 'Press a combination of keys.',
   icon: 'ic:baseline-keyboard',
-  actionFields: [
+  settings: [
     {
       key: 'keys',
       label: 'Keys',

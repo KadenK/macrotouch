@@ -1,31 +1,88 @@
 import type { ActionStateReading } from './actionState';
-import type { ColorLevel } from './plugin';
+import type { ActionOption, ColorLevel } from './plugin';
+/** The standard controls an action setting can use. */
 export declare enum ActionType {
     Filepath = "filepath",
     String = "string",
     Enum = "enum",
     ExecutablePath = "executablePath",
-    KeyCombo = "keyCombo"
+    KeyCombo = "keyCombo",
+    Number = "number",
+    Boolean = "boolean",
+    /** A {@link Color}, `{ r, g, b, a }`. */
+    Color = "color",
+    /** A list of steps the user builds, run with `ctx.runSteps(key)`. */
+    Steps = "steps",
+    /** Multi-Step's own "Button Shows" control. Of no use to other actions. */
+    StepState = "stepState"
 }
-export interface ActionField {
+interface ActionSettingBase {
+    /** Saved as `parameters[key]`, and the slot name a custom layout places it with. */
     key: string;
-    label: string;
-    type: ActionType;
-    options?: string[];
+    /** Help text shown under the control. */
+    hint?: string;
+    /** The value a new macro starts with, any JSON. */
+    default?: unknown;
+    /** The choices, for an `enum` (or an `element` that wants some). */
+    options?: (string | ActionOption)[];
     /**
      * The plugin lists the options at runtime (Home Assistant entities, Discord
      * channels). The editor asks with `list-options`; `options` is then only a fallback.
      */
     dynamicOptions?: boolean;
+}
+/** An action setting edited with one of the app's controls. */
+export interface StandardActionSetting extends ActionSettingBase {
+    label: string;
+    type: ActionType | `${ActionType}`;
     /**
      * `enum` only: the icon a new macro starts with for each option, e.g.
      * `{ Lock: 'ic:baseline-lock' }`, ahead of the action's own `icon`. A live
      * state's `defaultIcon` or `defaultIcons` come first.
      */
     optionIcons?: Record<string, string>;
-    /** Help text shown under the field. */
-    hint?: string;
+    /** `number` only. */
+    min?: number;
+    max?: number;
+    step?: number;
 }
+/**
+ * An action setting edited with the plugin's own control: a custom element from
+ * its `ui.mjs`. It gets `value`, `parameters` (every setting's value) and
+ * `options` as properties, and dispatches `change` with the new value, the same
+ * way a plugin's face setting does.
+ */
+export interface PluginActionSetting extends ActionSettingBase {
+    label?: string;
+    element: string;
+}
+/** One thing the user sets for an action. Its value can be any JSON. */
+export type ActionSetting = StandardActionSetting | PluginActionSetting;
+/**
+ * How the macro editor arranges an action's settings and the macro's face.
+ * - `two-column`: the settings on the left, the face on the right.
+ * - `sidebar`: the same with wide settings and a narrow face.
+ * - `single`: one column, the settings above the face.
+ * - `{ element }`: a custom element from the plugin's `ui.mjs`, which places
+ *   them with `<slot name="<setting key>">` and `<slot name="face">`.
+ */
+export type StandardActionLayout = 'two-column' | 'sidebar' | 'single';
+export type ActionLayout = StandardActionLayout | {
+    element: string;
+};
+export declare const STANDARD_ACTION_LAYOUTS: readonly StandardActionLayout[];
+/** The slot the face goes in, so no setting can use it as its key. */
+export declare const FACE_SLOT = "face";
+/** Checks an action setting's shape (it comes from plugin code). */
+export declare function isActionSetting(value: unknown): value is ActionSetting;
+/** Checks an action layout's shape (it comes from plugin code). */
+export declare function isActionLayout(value: unknown): value is ActionLayout;
+/** The value of one of an enum's options. */
+export declare const optionValue: (option: string | ActionOption) => string;
+/** The parameters for a newly chosen action, keeping what still fits from the one before (`previous`). */
+export declare function startingParameters(settings: readonly ActionSetting[], previous?: Record<string, unknown>): Record<string, unknown>;
+/** Saved parameters, with a default for each setting they lack (one the plugin added since). */
+export declare function withDefaultParameters(settings: readonly ActionSetting[], parameters?: Record<string, unknown>): Record<string, unknown>;
 /**
  * The shape of a live reading: a contract between the action that reports it
  * and the faces that can draw it (`accepts` on a face).
@@ -131,3 +188,4 @@ export declare function findActionStates<T extends ActionStateInfo>(states: T[] 
  * `kind` when given and offered, else the default.
  */
 export declare function findActionState<T extends ActionStateInfo>(states: T[] | undefined, parameters: Record<string, unknown> | undefined, kind?: ActionStateKind): T | undefined;
+export {};

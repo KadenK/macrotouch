@@ -1,5 +1,5 @@
 <template>
-  <label class="color-input">
+  <label :class="['color-input', { 'color-input--small': small }]">
     <span class="color-swatch" :style="{ backgroundColor: modelValue }"></span>
     <!-- The native input stays on top (invisible) so clicking opens the system picker. -->
     <input class="color-native" type="color" :value="modelValue" :aria-label="label" @input="onInput" />
@@ -10,6 +10,7 @@
 defineProps<{
   modelValue: string
   label?: string
+  small?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -43,6 +44,11 @@ function onInput(event: Event) {
   &:focus-within {
     background: var(--color-primary);
   }
+}
+
+.color-input--small {
+  width: 1.5rem;
+  height: 1.5rem;
 }
 
 .color-swatch {

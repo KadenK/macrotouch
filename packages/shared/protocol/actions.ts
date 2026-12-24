@@ -1,4 +1,5 @@
 import type { ActionStateEntry, ActionStateValue, WatchedAction } from '../types/actionState'
+import type { ActionStateKind } from '../types/action'
 import type { ProtocolError } from './errors'
 
 /** Correlates a request with the result that answers it. */
@@ -35,6 +36,42 @@ export interface RunAction {
    */
   value?: ActionStateValue
 }
+
+/**
+ * Master to node: read this action's live state once, for an If step.
+ *
+ * Unlike {@link WatchActions}, nothing is watched afterwards. Answered with
+ * `action-result`, whose `value` is the reading (`null` when there is none).
+ */
+export interface ReadState {
+  type: 'read-state'
+  requestId: RequestId
+  actionId: string
+  parameters?: Record<string, unknown>
+  kind?: ActionStateKind
+}
+
+/**
+ * Node to master: run the steps in a setting of an action that is running now
+ * (`ctx.runSteps`).
+ *
+ * Names the run and the setting rather than carrying the steps, so a node can
+ * only start what the user saved on that macro. Answered with
+ * {@link StepsResult} when they finish.
+ */
+export interface RunSteps {
+  type: 'run-steps'
+  requestId: RequestId
+  /** The `requestId` of the `run-action` this is part of. */
+  runId: RequestId
+  /** The key of the action's `steps` setting. */
+  key: string
+}
+
+/** Master to node: how the steps of a {@link RunSteps} ended. */
+export type StepsResult = { type: 'steps-result'; requestId: RequestId } & (
+  { ok: true } | { ok: false; error: ProtocolError }
+)
 
 /**
  * Node to master, then master to the client that asked.

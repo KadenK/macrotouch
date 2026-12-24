@@ -1,75 +1,65 @@
 <template>
-  <Modal v-model="isOpen" title="Crop image">
-    <div class="crop-body">
-      <!-- The image seen through the frame; drag to move, wheel / pinch / slider to zoom. -->
-      <div class="editor">
-        <div class="chips chips--stack" role="radiogroup" aria-label="Image style">
-          <button
-            v-for="m in MODES"
-            :key="m.value"
-            type="button"
-            role="radio"
-            :aria-checked="mode === m.value"
-            :class="['chip', { 'chip--on': mode === m.value }]"
-            @click="mode = m.value"
-          >
-            {{ m.label }}
-          </button>
-        </div>
-        <!-- The macro itself: its colors, shape and rounded corners, with the image placed on it. -->
-        <div
-          ref="frame"
-          class="frame"
-          :style="{ width: `${frameW}px`, height: `${frameH}px`, background: backgroundColor }"
-          @pointerdown="onPointerDown"
-          @pointermove="onPointerMove"
-          @pointerup="onPointerUp"
-          @pointercancel="onPointerUp"
-          @wheel.prevent="onWheel"
+  <div class="crop-body">
+    <!-- The image seen through the frame; drag to move, wheel / pinch / slider to zoom. -->
+    <div class="editor">
+      <div class="chips chips--stack" role="radiogroup" aria-label="Image style">
+        <button
+          v-for="m in MODES"
+          :key="m.value"
+          type="button"
+          role="radio"
+          :aria-checked="mode === m.value"
+          :class="['chip', { 'chip--on': mode === m.value }]"
+          @click="mode = m.value"
         >
-          <div :class="['viewport', { 'viewport--inset': mode === 'inset' }]" :style="viewportStyle">
-            <img
-              v-if="src"
-              :src="src"
-              class="frame-img"
-              crossorigin="anonymous"
-              draggable="false"
-              :style="imgStyle"
-              alt=""
-              @load="onLoad"
-            />
-          </div>
-          <div v-if="!loaded && !loadError" class="frame-note">Loading…</div>
-          <div v-if="loadError" class="frame-note">The image could not be loaded.</div>
-        </div>
-        <input
-          v-model.number="zoom"
-          class="zoom"
-          type="range"
-          min="1"
-          :max="MAX_ZOOM"
-          step="0.01"
-          aria-label="Zoom"
-          :style="{ height: `${frameH}px` }"
-          :disabled="!loaded"
-        />
-      </div>
-
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-    </div>
-    <template #footer>
-      <div class="actions">
-        <button type="button" class="btn" :disabled="busy" @click="isOpen = false">Cancel</button>
-        <button type="button" class="btn btn--primary" :disabled="busy || !loaded" @click="confirm">
-          {{ busy ? 'Saving…' : 'Done' }}
+          {{ m.label }}
         </button>
       </div>
-    </template>
-  </Modal>
+      <!-- The macro itself: its colors, shape and rounded corners, with the image placed on it. -->
+      <div
+        ref="frame"
+        class="frame"
+        :style="{ width: `${frameW}px`, height: `${frameH}px`, background: backgroundColor }"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+        @wheel.prevent="onWheel"
+      >
+        <div :class="['viewport', { 'viewport--inset': mode === 'inset' }]" :style="viewportStyle">
+          <img
+            v-if="src"
+            :src="src"
+            class="frame-img"
+            crossorigin="anonymous"
+            draggable="false"
+            :style="imgStyle"
+            alt=""
+            @load="onLoad"
+            @error="loadError = true"
+          />
+        </div>
+        <div v-if="!loaded && !loadError" class="frame-note">Loading…</div>
+        <div v-if="loadError" class="frame-note">The image could not be loaded.</div>
+      </div>
+      <input
+        v-model.number="zoom"
+        class="zoom"
+        type="range"
+        min="1"
+        :max="MAX_ZOOM"
+        step="0.01"
+        aria-label="Zoom"
+        :style="{ height: `${frameH}px` }"
+        :disabled="!loaded"
+      />
+    </div>
+
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+  </div>
 </template>
 
 <script lang="ts" setup>
-import Modal from '~/components/ui/Modal.vue'
 import { bakeMacroImage, cropRegion, originalImageSrc } from '~/composables/useMacroImage'
 import type { IconImage, MacroSpan } from '~~/packages/shared/types/macro'
 
@@ -80,7 +70,8 @@ import type { IconImage, MacroSpan } from '~~/packages/shared/types/macro'
  * aspect of the span; at zoom 1 it is the largest such rectangle inside the
  * image; the visible region is that / zoom, centred on (x, y) in 0..1 of the
  * original. The frame is drawn from the same numbers, so it matches
- * what the master bakes. Works on the original, so Edit needs no re-upload.
+ * what the master bakes. Works on the original, so changing a crop needs no
+ * re-upload. The parent calls `confirm` to bake it. Mounted afresh per image.
  */
 const props = defineProps<{
   /** Image id on the master. */
@@ -91,8 +82,6 @@ const props = defineProps<{
   initial?: IconImage
   backgroundColor: string
 }>()
-const emit = defineEmits<{ confirm: [image: IconImage] }>()
-const isOpen = defineModel<boolean>({ required: true })
 
 const MAX_ZOOM = 8
 const MODES = [
@@ -100,32 +89,16 @@ const MODES = [
   { value: 'inset', label: 'Inset' },
 ] as const
 
-const cx = ref(0.5)
-const cy = ref(0.5)
-const zoom = ref(1)
-const mode = ref<IconImage['mode']>('fill')
+// Start from the saved crop, or the macro's shape.
+const cx = ref(props.initial?.crop.x ?? 0.5)
+const cy = ref(props.initial?.crop.y ?? 0.5)
+const zoom = ref(props.initial?.crop.zoom ?? 1)
+const mode = ref<IconImage['mode']>(props.initial?.mode ?? 'fill')
 const natural = ref({ w: 1, h: 1 })
 const loaded = ref(false)
 const loadError = ref(false)
 const busy = ref(false)
 const error = ref('')
-
-// Start from the saved crop, or the macro's shape, each time it opens.
-watch(
-  isOpen,
-  (open) => {
-    if (!open) return
-    cx.value = props.initial?.crop.x ?? 0.5
-    cy.value = props.initial?.crop.y ?? 0.5
-    zoom.value = props.initial?.crop.zoom ?? 1
-    mode.value = props.initial?.mode ?? 'fill'
-    loaded.value = false
-    loadError.value = false
-    error.value = ''
-    busy.value = false
-  },
-  { immediate: true },
-)
 
 // The frame is always the macro's own shape.
 const span = computed<MacroSpan>(() => props.defaultSpan ?? props.initial?.span ?? { rows: 1, columns: 1 })
@@ -153,7 +126,7 @@ function hasTransparency(img: HTMLImageElement): boolean {
   }
 }
 
-const src = computed(() => (isOpen.value ? originalImageSrc(props.imageId) : ''))
+const src = computed(() => originalImageSrc(props.imageId))
 
 function onLoad(event: Event) {
   const img = event.target as HTMLImageElement
@@ -247,20 +220,22 @@ function onWheel(event: WheelEvent) {
   zoom.value = Math.min(MAX_ZOOM, Math.max(1, zoom.value * Math.exp(-event.deltaY * 0.002)))
 }
 
-async function confirm() {
+/** Bakes the crop. Returns what to save on the icon, or undefined if it failed, which it shows. */
+async function confirm(): Promise<IconImage | undefined> {
   busy.value = true
   error.value = ''
   try {
     const crop = { x: region.value.x, y: region.value.y, zoom: region.value.zoom }
-    const image = await bakeMacroImage(props.imageId, span.value, crop, mode.value)
-    emit('confirm', image)
-    isOpen.value = false
+    return await bakeMacroImage(props.imageId, span.value, crop, mode.value)
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'The image could not be saved.'
+    return undefined
   } finally {
     busy.value = false
   }
 }
+
+defineExpose({ confirm, ready: computed(() => loaded.value && !busy.value), busy })
 </script>
 
 <style scoped lang="postcss">
@@ -377,31 +352,5 @@ async function confirm() {
   width: 100%;
   color: var(--color-danger);
   font-size: 0.875rem;
-}
-
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 0.5rem;
-}
-
-.btn {
-  min-height: 36px;
-  padding: 0 1rem;
-  border: none;
-  border-radius: 4px;
-  background: var(--color-neutral);
-  color: var(--color-text-strong);
-  cursor: pointer;
-
-  &:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-}
-
-.btn--primary {
-  background: var(--color-primary);
-  color: #fff;
 }
 </style>

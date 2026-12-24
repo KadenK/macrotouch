@@ -283,7 +283,7 @@ const action = defineAction({
   label: 'System Stats',
   description: 'Show CPU, memory, battery, or GPU as a live meter or reading.',
   icon: 'ic:baseline-memory',
-  actionFields: [
+  settings: [
     {
       key: 'stat',
       label: 'Stat',

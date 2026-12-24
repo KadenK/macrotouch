@@ -8,7 +8,7 @@ const action = defineAction({
   label: 'Launch App',
   description: 'Open an application.',
   icon: 'ic:baseline-launch',
-  actionFields: [
+  settings: [
     {
       key: 'app',
       label: 'App',

@@ -129,7 +129,7 @@ const action = defineAction({
   label: 'Power Control',
   description: 'Suspend, lock, shut down, or turn automatic suspend and screen off on or off.',
   icon: 'ic:baseline-power-settings-new',
-  actionFields: [
+  settings: [
     {
       key: 'control',
       label: 'Control',

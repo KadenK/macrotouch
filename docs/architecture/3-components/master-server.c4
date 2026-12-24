@@ -66,6 +66,11 @@ model {
       technology 'src/master-server/action-router.ts'
     }
 
+    steps = service 'StepRunner' {
+      description 'Runs the steps of a Multi-Step macro or of a plugin\'s action, with their delays and conditions, and reports how far a run is'
+      technology 'src/master-server/step-runner.ts'
+    }
+
     http -[call]-> devices 'authenticate(cookie)'
     http -[call]-> pairing 'complete(ticket)'
     gateway -[call]-> devices 'authenticate(cookie or secret), update(), revoke()'
@@ -93,7 +98,10 @@ model {
     gateway -[call]-> pluginRegistry 'sync(deviceId, installed)'
     pluginRegistry -[call]-> store 'apply(update-plugin, delete-plugin)'
     pluginRegistry -[call]-> gateway 'send(deviceId, plugin-sync)'
-    router -[call]-> gateway 'request(deviceId, run-action)'
+    router -[call]-> gateway 'request(deviceId, run-action or read-state)'
+    gateway -[call]-> steps 'press(macro), start(steps)'
+    steps -[call]-> router 'run(action), readState(action)'
+    steps -[event]-> gateway 'progress'
   }
 
   macrotouch.editor -[message]-> macrotouch.master.http 'GET pages, POST /api/pair/complete' {

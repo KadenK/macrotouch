@@ -1,6 +1,6 @@
 <template>
-  <fieldset v-if="parts?.length" class="form-group parts">
-    <legend>Show</legend>
+  <div v-if="parts?.length" class="parts" role="group" aria-label="Show">
+    <span class="form-label">Show</span>
     <label v-for="part in parts" :key="part.id" class="check">
       <input
         type="checkbox"
@@ -10,7 +10,7 @@
       />
       {{ part.label }}
     </label>
-  </fieldset>
+  </div>
 </template>
 
 <script lang="ts" setup>
@@ -42,22 +42,16 @@ function toggle(id: string, on: boolean) {
 
 <style scoped lang="postcss">
 .parts {
-  border: none;
-  padding: 0;
-  margin: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
-
-.parts legend {
-  padding: 0;
-  margin-bottom: var(--space-2);
 }
 
 .check {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  color: var(--color-text-label);
+  font-size: var(--text-sm);
 }
 </style>

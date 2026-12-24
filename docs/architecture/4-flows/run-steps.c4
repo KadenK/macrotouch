@@ -1,0 +1,38 @@
+// Flow: tap a Multi-Step macro
+views "4. Flows" {
+  dynamic view flow-run-steps {
+    variant sequence
+    title 'Run a Multi-Step Macro'
+
+    user -> macrotouch.remote.cell 'taps'
+    macrotouch.remote.cell -> macrotouch.remote.ws 'trigger macroId'
+    macrotouch.remote.ws -> macrotouch.master.gateway 'macro-trigger'
+    macrotouch.master.gateway -> macrotouch.master.steps 'press(macro)'
+    loop 'each step, until one fails' {
+      macrotouch.master.steps -> macrotouch.master.gateway 'progress'
+      macrotouch.master.gateway -> macrotouch.remote.ws 'action-state (if the macro shows progress)'
+      alt {
+        when 'action' {
+          macrotouch.master.steps -> macrotouch.master.router 'run(action)'
+          macrotouch.master.router -> macrotouch.master.gateway 'run-action'
+          macrotouch.master.gateway -> macrotouch.action.masterLink 'run-action (see Run a Macro)'
+          macrotouch.master.gateway <- macrotouch.action.masterLink 'action-result'
+          macrotouch.master.steps <- macrotouch.master.router 'output / error'
+        }
+        when 'delay' {
+          macrotouch.master.steps -> macrotouch.master.steps 'wait'
+        }
+        when 'if, on a live state' {
+          macrotouch.master.steps -> macrotouch.master.router 'readState(action)'
+          macrotouch.master.router -> macrotouch.master.gateway 'read-state'
+          macrotouch.master.gateway -> macrotouch.action.masterLink 'read-state'
+          macrotouch.action.masterLink -> macrotouch.action.monitor 'readOnce(id, params)'
+          macrotouch.master.gateway <- macrotouch.action.masterLink 'action-result'
+          macrotouch.master.steps <- macrotouch.master.router 'reading, picks the branch'
+        }
+      }
+    }
+    macrotouch.master.gateway <- macrotouch.master.steps 'done / error'
+    macrotouch.remote.ws <- macrotouch.master.gateway 'action-result'
+  }
+}

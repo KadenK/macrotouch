@@ -5,6 +5,10 @@ A plugin adds actions to MacroTouch, and optionally new faces for the macros tha
 - [Using plugins](#using-plugins)
 - [Writing a plugin](#writing-a-plugin)
 - [Actions](#actions)
+  - [Action settings](#action-settings)
+  - [Layouts](#layouts)
+  - [Your own controls and layouts](#your-own-controls-and-layouts)
+  - [Multi-Step and running steps](#multi-step-and-running-steps)
 - [Checks: when an action can run](#checks-when-an-action-can-run)
 - [Settings and secrets](#settings-and-secrets)
 - [Live state](#live-state)
@@ -32,10 +36,10 @@ A plugin is a folder:
 my-plugin/
   package.json   # the manifest
   server.mjs     # the actions; runs on every action server (Node, ES module)
-  ui.mjs         # optional: faces, runs in the browser (ES module)
+  ui.mjs         # optional: faces, controls and layouts; runs in the browser (ES module)
 ```
 
-That is what gets installed. For how to lay out the source it's built from (`actions/`, `utils/`, `faces/`, `face-settings/`), see [Organize the source](plugins.md#organize-the-source).
+That is what gets installed. For how to lay out the source it's built from (`actions/`, `utils/`, `faces/`, `settings/`, `layouts/`), see [Organize the source](plugins.md#organize-the-source).
 
 Pack it into one file to share with `node scripts/pack-plugin.mjs my-plugin [output]` (default `<id>-<version>.mtplugin.json`), or install the folder directly. Files and folders starting with `.`, and `node_modules`, are left out, so **bundle any dependencies** into `server.mjs` / `ui.mjs` (e.g. with esbuild). A package can have at most 500 files and 20 MiB.
 
@@ -65,7 +69,7 @@ export default {
       id: 'greet',
       label: 'Say hello',
       icon: 'ic:baseline-chat',
-      actionFields: [{ key: 'name', label: 'Name', type: 'string' }],
+      settings: [{ key: 'name', label: 'Name', type: 'string' }],
       execute: (parameters, ctx) => ctx.log.log(`Hello, ${parameters?.name || 'world'}!`),
     },
   ],
@@ -87,7 +91,7 @@ The `macrotouch` key of `package.json`. `name` and `version` are required at the
 | `apiVersion` | Required. `1`. |
 | `icon` | An [Iconify](https://icon-sets.iconify.design/) name, e.g. `ic:baseline-home`. |
 | `server` | The actions file. Default `server.mjs`. |
-| `ui` | The faces file, if any. |
+| `ui` | The file with your custom elements (faces, controls, layouts), if any. |
 | `platforms` | `["linux", "darwin", "win32"]`, or a subset. Omitted: all. |
 | `settings` | See [Settings and secrets](#settings-and-secrets). |
 | `checks`, `requires`, `ready` | See [Checks](#checks-when-an-action-can-run). |
@@ -129,29 +133,52 @@ Commands started with `ctx.exec`/`ctx.spawn` during a run are killed if the run 
   group: 'Audio',                      // optional sub-heading in the action picker
   description: 'Set the output volume', // optional, shown under the label
   icon: 'ic:baseline-volume-up',       // optional; a new macro starts with this icon
-  actionFields: [
-    { key: 'level', label: 'Level (%)', type: 'string' },
+  settings: [
+    { key: 'level', label: 'Level (%)', type: 'number', min: 0, max: 100, default: 50 },
   ],
   execute: async (parameters, ctx) => { /* ... */ },
 }
 ```
 
-- **`actionFields`** are what the user fills in for each macro. `type` is one of `string`, `enum` (with `options: [...]`), `filepath`, `executablePath` or `keyCombo`. The values arrive as `parameters` (`parameters.level`). An `enum` can also give a new macro an icon per option: `optionIcons: { Lock: 'ic:baseline-lock' }`; without one it starts with the action's `icon`.
-- **`execute(parameters, ctx)`** runs the action. Whatever it returns is sent back to the device as the result; a thrown error is shown to the user, so make its message readable. A run that takes over 30 seconds is stopped.
+- **`settings`** are what the user sets for each macro, see [Action settings](#action-settings). The values arrive as `parameters` (`parameters.level`).
+- **`layout`**: how the macro editor arranges them, see [Layouts](#layouts).
+- **`execute(parameters, ctx)`** runs the action. A thrown error is shown to the user, so make its message readable. Whatever it returns is its output, which an If step after it in a Multi-Step macro can check: return a string, number or boolean if there is something worth checking. A run that takes over 30 seconds is stopped.
 - **Per-OS code:** instead of `execute`, give `impl: { linux: fn, darwin: fn, win32: fn }`. An OS with no entry shows the action as "Not supported" there.
 - **`platforms`**: limit one action to some OSes, like the plugin-level field.
 - **`face`**: which face draws its macros, see [Faces](#faces).
 - **`states`**: what the action reports live, see [Live state](#live-state).
 
+### Action settings
+
+Each setting has a `key`, a `label` and a `type`, which picks the control:
+
+| `type` | Control | Value |
+|---|---|---|
+| `string` | A text box | String |
+| `number` | A number box, with optional `min`, `max` and `step` | Number |
+| `boolean` | A switch | `true` / `false` |
+| `enum` | A dropdown of `options: ['a', { value: 'b', label: 'B' }]` | The chosen option |
+| `color` | A color picker | `{ r, g, b, a }` |
+| `filepath`, `executablePath` | A file or program picker | The path |
+| `keyCombo` | Records a key combination | String |
+| `steps` | A list of steps, see [Running steps](#running-steps) | The steps |
+
+- **`default`**: the value a new macro starts with. A macro saved before the setting existed gets it when it is next edited, so `execute` should still cope without it.
+- **`hint`**: help text under the control.
+- **`optionIcons`** (`enum`): the icon a new macro starts with per option, e.g. `{ Lock: 'ic:baseline-lock' }`; without one it starts with the action's `icon`.
+- **`element`**, in place of `type`: [your own control](#your-own-controls-and-layouts).
+
+The key `face` is taken (it's the slot the face goes in). A setting that isn't valid is dropped when the plugin loads, with a line in the log.
+
 ### Options supplied at run time
 
-For a field whose choices come from somewhere else (devices, channels, entities), mark it `dynamicOptions: true` and supply them:
+For a setting whose choices come from somewhere else (devices, channels, entities), mark it `dynamicOptions: true` and supply them:
 
 ```js
 {
   id: 'toggleLight',
   label: 'Toggle light',
-  actionFields: [{ key: 'light', label: 'Light', type: 'enum', dynamicOptions: true }],
+  settings: [{ key: 'light', label: 'Light', type: 'enum', dynamicOptions: true }],
   options: {
     light: async (parameters, ctx) => [
       { value: 'desk', label: 'Desk lamp' },
@@ -162,7 +189,102 @@ For a field whose choices come from somewhere else (devices, channels, entities)
 }
 ```
 
-The editor asks when the macro editor opens (on the action server the macro runs on) and has a Refresh button. Answer within 10 seconds. `options` on the field, if given, is used when the action server can't be reached.
+The editor asks when the macro editor opens (on the action server the macro runs on) and has a Refresh button. Answer within 10 seconds. `options` on the setting, if given, is used when the action server can't be reached.
+
+### Layouts
+
+The macro editor has the macro's action and name in a bar at the top. Everything under it is the action's: its settings and the macro's face, arranged by `layout`:
+
+| `layout` | |
+|---|---|
+| `'two-column'` | The settings on the left, a picture of the macro with its icon and colors on the right. The styles to choose from and the face's further settings go below both. The default. |
+| `'sidebar'` | The same, with wide settings and a narrow face. |
+| `'single'` | One column, the settings above the face. Also used when there are no settings. |
+| `{ element: 'my-layout' }` | [Your own](#your-own-controls-and-layouts). |
+
+The face block (which face, and its settings) works the same in every layout. When the action is a step of a Multi-Step macro its settings are arranged the same way, without a face.
+
+### Your own controls and layouts
+
+Both are [custom elements](https://developer.mozilla.org/en-US/docs/Web/API/Web_components/Using_custom_elements) you define in `ui.mjs`. Neither is declared in the manifest beyond `"ui": "ui.mjs"`; the action names them:
+
+```js
+{
+  id: 'lamp',
+  label: 'Set lamp',
+  layout: { element: 'hello-lamp-layout' },
+  settings: [
+    { key: 'light', label: 'Light', type: 'enum', dynamicOptions: true },
+    { key: 'scene', label: 'Scene', element: 'hello-scenes', options: ['Dawn', 'Dusk'] },
+  ],
+  ...
+}
+```
+
+**A control** gets `value`, `parameters` (every setting's value) and `options` (dynamic ones too) as properties, set again whenever they change, and dispatches `change` with the new value, which can be any JSON:
+
+```js
+class HelloScenes extends HTMLElement {
+  constructor() {
+    super()
+    this.attachShadow({ mode: 'open' })
+  }
+  set options(options) { this._options = options; this.render() }
+  set value(value) { this._value = value; this.render() }
+  set parameters(_) {}
+  render() {
+    this.shadowRoot.replaceChildren(...(this._options ?? []).map((scene) => {
+      const button = document.createElement('button')
+      button.textContent = scene
+      button.disabled = scene === this._value
+      button.onclick = () => this.dispatchEvent(new CustomEvent('change', { detail: scene }))
+      return button
+    }))
+  }
+}
+customElements.define('hello-scenes', HelloScenes)
+```
+
+**A layout** is a shadow root with a `<slot>` per setting, named after its key, and one named `face`. MacroTouch puts the controls in them. It gets `parameters`, so it can show a slot only for some values:
+
+```js
+class HelloLampLayout extends HTMLElement {
+  constructor() {
+    super()
+    this.attachShadow({ mode: 'open' }).innerHTML = `
+      <style>.grid { display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem }</style>
+      <div class="grid">
+        <div><slot name="light"></slot><slot name="scene"></slot></div>
+        <slot name="face"></slot>
+      </div>`
+  }
+  set parameters(_) {}
+}
+customElements.define('hello-lamp-layout', HelloLampLayout)
+```
+
+Whatever has no slot goes under the layout, so a setting is never out of reach.
+
+### Multi-Step and running steps
+
+**Multi-Step** (Automation in the action picker) is built into the master rather than a plugin. It runs a list of steps: any action on any computer, a delay, or an If with steps for each outcome. An If checks an action's live state, whether the last action worked, or what it returned, so every action with `states` or a return value works in one without extra code. A failed step ends the run unless it is set to keep going. The macro can show its icon, how far the run is, or one of its steps' live state.
+
+<a id="running-steps"></a>
+**Running steps from your own action:** give it a setting of type `steps`, and run them with `ctx.runSteps(key)`:
+
+```js
+{
+  id: 'whenDone',
+  label: 'Start timer',
+  settings: [
+    { key: 'minutes', label: 'Minutes', type: 'number', min: 1, default: 5 },
+    { key: 'then', label: 'When Done', type: 'steps' },
+  ],
+  async execute(parameters, ctx) { /* ... */ await ctx.runSteps('then') },
+}
+```
+
+It resolves when the steps have run and rejects with the error of the one that failed. It takes the setting's key rather than steps, runs what the user saved in the macro, and only works while `execute` is running, so its time counts toward the 30 seconds. An action with a `steps` setting can't be a step itself.
 
 ## Checks: when an action can run
 
@@ -265,7 +387,6 @@ An action can report a live value, so its macro shows what's happening (muted or
 {
   id: 'toggleMute',
   label: 'Toggle mute',
-  actionFields: [],
   execute: (parameters, ctx) => ctx.exec('pactl set-sink-mute @DEFAULT_SINK@ toggle'),
   states: [
     {
@@ -288,7 +409,7 @@ An action can report a live value, so its macro shows what's happening (muted or
 - **Several kinds**: give several entries with the same `when` and different `kind`s, each with its own `get`, to let the user choose how to show it. System Stats offers every stat as a `range` (drawn by the Meter face) and as `text` (drawn by the Value face, e.g. `'12.1 / 32 GB'`). The first entry is the default. The editor offers every face that can draw one of them, and the face the user picks decides which one the macro reads. A remote can't convert one reading into another, so each kind needs its own getter: read the source once and share it between them.
 - **`face`**: the face a macro showing this state starts with, ahead of the action's own `face`. It's the same kind of id: `'meter'`, your plugin's face, or another plugin's by full id.
 - **`valueLabels` / `defaultIcons`** name each value and give a new macro its icons for each (toggle).
-- **`defaultLayout`** (`range`): `horizontal`, `vertical` or `circular`, the slider or meter layout the action suits. The user can still pick another.
+- **`defaultLayout`** (`range`): `horizontal`, `vertical` or `circular`, the slider or meter layout the action suits. The user can still pick another style.
 - **`preview`**: a made-up reading the editor draws the macro with, since it has no live one, e.g. `'42%'` for a CPU meter. It reaches the face as `entry`, just like a live reading. Leave it out where a made-up value makes a poor picture (cover art): the face then draws its own placeholder, as Now Playing does with its "Title" and "Artist" skeleton, and the value face with the macro's icon, faded.
 - **`readingText`** (`range`): the readings come as `{ value, text }`, so the slider and meter write the text in place of the percentage, unless the user picks the percentage. Keep the text short (about 7 characters) so it fits inside a ring.
 - **`defaultLevels`** (`range`): the colour levels a new macro starts with, e.g. `[{ at: 0.75, color: yellow }, { at: 0.9, color: red }]`, or with `below: true` for a reading that is bad when low (battery). Until the user changes them, they follow the state: a macro switched from CPU to Battery takes Battery's levels.
@@ -296,23 +417,23 @@ An action can report a live value, so its macro shows what's happening (muted or
 
 ## Faces
 
-A **face** is how a macro looks in its cell. Faces and kinds meet through `accepts`: each face lists the kinds it can draw (`none` for actions with no live state). In the macro editor, the user picks from every face, standard or any plugin's, that accepts one of the action's kinds; the list shows when there is more than one. The action only sets the one a new macro starts with: its state's `face`, else its own `face`, else the default for its kind. The user then sets the face's **face settings** (icon, colors, …).
+A **face** is how a macro looks in its cell. Faces and kinds meet through `accepts`: each face lists the kinds it can draw (`none` for actions with no live state). In the macro editor, the user picks from every face, standard or any plugin's, that accepts one of the action's kinds, in each of the face's [styles](#styles); the choice shows when there is more than one. The action only sets the one a new macro starts with: its state's `face`, else its own `face`, else the default for its kind. The user then sets the face's **face settings** (icon, colors, …).
 
 The standard faces, and the default for each standard kind:
 
 | Face | Accepts | Face settings |
 |---|---|---|
 | Icon (`icon`) | `none` (no live state), `toggle` | Icon and colors; for a toggle, colors and an icon per state |
-| Value (`value`) | `text` | Colors, text size and what goes before/after the value, and idle |
-| Slider (`slider`) | `range` | Icon, colors, layout and colour levels |
-| Meter (`meter`) | `range` (read-only too) | Icon, colors, layout, colour levels and idle |
+| Text (`value`) | `text` | Colors, text size and what goes before/after the value, and idle |
+| Slider (`slider`) | `range` | Icon, colors, what it shows and colour levels. Styles: ring, bar, tall bar |
+| Meter (`meter`) | `range` (read-only too) | Icon, colors, what it shows, colour levels and idle. Styles: ring, bar, tall bar |
 | Now Playing (`media`) | `media` | Colors, parts (cover art, title, artist) and idle |
 
 Now Playing stacks the cover art, the track title and, more quietly, the artist. A title or artist too long for the cell scrolls one way in a seamless loop: it holds on its start for 3 seconds, then scrolls until a copy, following one cell-width behind, has taken its place. It is not tied to `core-media`: any action that reports `kind: 'media'` (a Spotify or Home Assistant plugin, say) gets it, and its settings, for free.
 
-**Idle.** While an action has no reading (`null`, or none yet), such as nothing playing, a face shows its placeholder faded. With the `idle` face setting on *Hide*, the macro shows only its background instead. The app does the hiding, so any face that lists `idle`, a plugin's included, gets it without code; a face only has to draw its own placeholder for the *Show* case.
+**Idle.** While an action has no reading (`null`, or none yet), such as nothing playing, a face shows its placeholder faded. With the `idle` face setting (*If Unavailable*) on *Hide*, the macro shows only its background instead. The app does the hiding, so any face that lists `idle`, a plugin's included, gets it without code; a face only has to draw its own placeholder for the *Show* case.
 
-The slider and the meter draw a `range` the same way: horizontal, vertical or circular. Unless the user picks a layout, it's the action's `defaultLayout`, else by shape: a tall cell is vertical and a wide one horizontal. A square cell is horizontal for the slider and circular for the meter. A ring has the icon and the reading as a percentage in its centre or in the gap at the bottom; the meter starts with the icon in the gap and the reading in the centre. Dragging the slider runs the action with `parameters.value` (0–1). The meter is the slider's read-only twin: it only shows the reading, and a tap does nothing, so it's the face for read-only states.
+The slider and the meter draw a `range` the same way: horizontal, vertical or circular. Unless the user picks one of these styles, it's the action's `defaultLayout`, else by shape: a tall cell is vertical and a wide one horizontal. A square cell is horizontal for the slider and circular for the meter. Each can show the icon, the reading as a percentage, or both: a ring in its centre and in the gap at the bottom, a bar at its two ends (stacked on a square cell). Every style keeps its own choice. The meter's ring starts with both, everything else with the icon. The meter isn't offered beside the slider, which looks the same and can also be used. Dragging the slider runs the action with `parameters.value` (0–1). The meter only shows the reading, so it's the face for read-only states. Tapping it runs the action if the state is `readOnly` (a Multi-Step macro showing its progress), and does nothing if it can be set, since that needs a value.
 
 An action can name a standard face (`face: 'icon'`), one of its plugin's own (`face: 'gauge'`), or another plugin's by full id (`face: 'weather-faces/card'`). For your own kind with no `face`, a new macro starts with the first face that accepts it, else the icon face. A remote that hasn't loaded a macro's plugin face falls back the same way.
 
@@ -379,12 +500,23 @@ class HelloCounter extends HTMLElement {
 customElements.define('hello-counter', HelloCounter)
 ```
 
+### Styles
+
+A face that can be drawn in more than one way lists them in `styles`, and the editor offers each by its label and `icon` (any library icon, optional):
+
+```json
+{ "id": "dial", "label": "Dial", "element": "hello-dial", "accepts": ["range"],
+  "styles": [{ "id": "round", "label": "Round", "icon": "ic:round-speed" }, { "id": "wide", "label": "Wide" }] }
+```
+
+The chosen one's id is saved as `macro.faceSettings.style`. Read it with `faceStyle(macro, styles)` from the SDK, which gives the first until the user picks. Without `styles`, a face is one choice, under its own `label` and `icon`.
+
 ### Face settings
 
-A face's `settings` lists what the macro editor shows for it, in order (default `["colors"]`). The editor puts each in a section that folds away to a one-line summary; the icon and colours share the first, open one (a face with only that one shows its settings without a section), and your own settings get a section titled with their `label`:
+A face's `settings` lists what the macro editor shows for it, in order (default `["colors"]`). The icon and colours come first, beside a picture of the macro drawn by your face, and the rest follow side by side where there is room; your own settings each get the full width, under their `label`:
 
-- **Standard ones:** `icon`, `colors`, `stateIcons` (a look per toggle value), `text`, `slider` / `meter` (layout, where a ring puts the icon and the reading, and percentage or reading text), `levels` (colours a range's fill takes past set points; read them with `colorLevels(macro)` and `levelColor(levels, value)`, and a range reading with `rangeValue` and `rangeText`), `idle` (show a placeholder or hide while there is no reading; the app does the hiding) and `parts` (a checkbox per part your face declares in `parts: [{ id, label }]`, all on by default; read them with `shownFaceParts(macro, parts)`). Their values reach your face through `macro` (`icon`, `iconColor`, `backgroundColor`, `stateAppearance`, `faceSettings.text`, `faceSettings.idle`, `faceSettings.parts`).
-- **Your own:** `{ "id", "label", "element" }`, a custom element in `ui.mjs`. It gets `macro`, `state` (the action's live-state info) and `value` (what it saved before), and dispatches `change` with the new value, saved as `macro.faceSettings[id]`.
+- **Standard ones:** `icon`, `colors`, `stateIcons` (an icon and colors per toggle value; for a toggle action it takes the place of `icon` and `colors`), `text`, `slider` / `meter` (whether the icon and the reading show and where a ring puts them, and percentage or reading text), `levels` (colours a range's fill takes past set points; read them with `colorLevels(macro)` and `levelColor(levels, value)`, and a range reading with `rangeValue` and `rangeText`), `idle` (show a placeholder or hide while there is no reading; the app does the hiding) and `parts` (a checkbox per part your face declares in `parts: [{ id, label }]`, all on by default; read them with `shownFaceParts(macro, parts)`). Their values reach your face through `macro` (`icon`, `iconColor`, `backgroundColor`, `stateAppearance`, `faceSettings.text`, `faceSettings.idle`, `faceSettings.parts`).
+- **Your own:** `{ "id", "label", "element" }`, a custom element in `ui.mjs`. It works like [a control for an action](#your-own-controls-and-layouts), but gets `macro`, `state` (the action's live-state info) and `value` (what it saved before), and dispatches `change` with the new value, saved as `macro.faceSettings[id]`.
 
 ```js
 class HelloDigits extends HTMLElement {
@@ -427,7 +559,7 @@ Removing a plugin deletes all of these. An action server that was offline at the
 
 ### Built-in plugins
 
-`packages/plugins/core-keyboard`, `packages/plugins/core-media` and `packages/plugins/core-system` use the same API (in TypeScript, bundled with the app) and are good examples, including per-OS `impl`, `command` checks and live state. Their ids start with `core-`, which installed plugins can't use.
+`packages/plugins/core-keyboard`, `packages/plugins/core-media` and `packages/plugins/core-system` use the same API (in TypeScript, bundled with the app) and are good examples, including per-OS `impl`, `command` checks and live state. Their ids start with `core-`, which installed plugins can't use. Multi-Step (`core-automation/multiStep`) is the exception: it runs on the master (`src/master-server/step-runner.ts`), since its steps can be on different computers and its delays can outlast a run.
 
 ### Protocol messages
 
@@ -440,5 +572,7 @@ For working on MacroTouch itself; a plugin never sends these.
 | `plugin-sync` | Master → action server | The enabled plugins (with files the action server lacks) and the disabled ones. Anything in neither is removed. |
 | `plugin-secrets` | Editor on the master's computer → master → action servers | Writes secrets. The master passes it on without storing it. |
 | `list-options` / `test-plugin` | Editor → master → one action server | Dynamic options; a connection test. Answered with `action-result`. |
+| `read-state` | Master → action server | Reads a live state once, for an If step. Answered with `action-result`. |
+| `run-steps` / `steps-result` | Action server → master → action server | `ctx.runSteps(key)`: names the running action and the setting. The master runs the steps saved in the macro. |
 
 The master serves `ui.mjs` (and any file in the package) at `/plugins/<id>/<sha256>/<path>`.

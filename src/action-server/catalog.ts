@@ -23,7 +23,8 @@ export function toCatalog(host: PluginHost): ActionCatalog {
       actions: plugin.actions.map(({ action, availability }) => ({
         actionId: pluginActionId(plugin.manifest.id, action.id),
         label: action.label,
-        actionFields: structuredClone(action.actionFields),
+        settings: structuredClone(action.settings ?? []),
+        ...(action.layout ? { layout: action.layout } : {}),
         availability,
         ...(action.group ? { group: action.group } : {}),
         ...(action.description ? { description: action.description } : {}),

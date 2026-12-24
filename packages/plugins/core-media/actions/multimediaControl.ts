@@ -63,10 +63,15 @@ async function readVolume(_parameters: Parameters, ctx: PluginContext): Promise<
 async function readPlaying(_parameters: Parameters, ctx: PluginContext): Promise<ActionStateValue> {
   const platform = ctx.platform
   if (platform === 'linux') {
-    // "Playing" / "Paused" / "Stopped". With no player open, playerctl exits non-zero,
-    // which means nothing is playing; only a missing playerctl means unknown.
+    // "Playing" / "Paused" / "Stopped". Read through `metadata`, which skips players that
+    // can't play, as `play-pause` does; `status` would report an idle browser listed first,
+    // so it is only the fallback for a player that gives no metadata.
+    // With no player open, playerctl exits non-zero, which means nothing is playing; only
+    // a missing playerctl means unknown.
     const out = await firstOutput(
-      ['test -x /usr/bin/playerctl && (/usr/bin/playerctl status 2>/dev/null || echo Stopped)'],
+      [
+        "test -x /usr/bin/playerctl && (/usr/bin/playerctl metadata --format '{{status}}' 2>/dev/null || /usr/bin/playerctl status 2>/dev/null || echo Stopped)",
+      ],
       ctx,
     )
     return out === null ? null : out.trim() === 'Playing'
@@ -89,7 +94,7 @@ const action = defineAction({
   label: 'Multimedia Control',
   description: 'Control media playback or volume.',
   icon: 'ic:baseline-play-circle',
-  actionFields: [
+  settings: [
     {
       key: 'control',
       label: 'Control',

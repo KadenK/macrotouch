@@ -1,6 +1,6 @@
 <template>
   <div class="string-input">
-    <input :id="inputId" type="text" :value="modelValue" class="input-field" @input="onInput" />
+    <input :id="inputId" type="text" :value="modelValue" class="text-input" @input="onInput" />
   </div>
 </template>
 
@@ -31,10 +31,7 @@ const onInput = (event: Event) => {
 </script>
 
 <style lang="postcss" scoped>
-.input-field {
+.text-input {
   width: 100%;
-  padding: 0.5rem;
-  border: var(--border-width, 1px) solid var(--v-border-color, #ccc);
-  border-radius: 4px;
 }
 </style>

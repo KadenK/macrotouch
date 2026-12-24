@@ -9,7 +9,10 @@ import {
   type ActionStateMessage,
   type ActionResult,
   type ActionServerHello,
+  type ReadState,
   type RunAction,
+  type RunSteps,
+  type StepsResult,
   type WatchActions,
 } from '../../packages/shared/protocol'
 import type { ActionStateEntry } from '../../packages/shared/types'
@@ -75,17 +78,24 @@ function saveCredential(credential: Credential) {
 export type MasterLinkHandlers = {
   onRun: (msg: RunAction) => void
   onWatch: (msg: WatchActions) => void
+  onRead: (msg: ReadState) => void
 }
 
 export type MasterLink = {
   sendState: (states: ActionStateEntry[]) => void
   resendHello: () => void
   sendResult: (result: ActionResult) => void
+  /** Have the master run the steps in a setting of the action run `runId`. Rejects when they fail. */
+  runSteps: (runId: string, key: string) => Promise<void>
   close: () => void
 }
 
 /** Connect this Action Server to the master, forward its requests, and report state back. */
-export function connectToMaster(url: string, host: PluginHost, { onRun, onWatch }: MasterLinkHandlers): MasterLink {
+export function connectToMaster(
+  url: string,
+  host: PluginHost,
+  { onRun, onWatch, onRead }: MasterLinkHandlers,
+): MasterLink {
   const socket = new WebSocket(url, { maxPayload: 64 * 1024 * 1024 })
   let credential = readCredential()
   const enrollIndex = process.argv.indexOf('--enroll')
@@ -125,6 +135,8 @@ export function connectToMaster(url: string, host: PluginHost, { onRun, onWatch 
   })
 
   let queue = Promise.resolve()
+  /** Steps the master is running for an action here. A lost connection ends the process, so none can be left over. */
+  const stepRuns = new Map<string, (result: StepsResult) => void>()
   socket.on('message', (data) => {
     let message: unknown
     try {
@@ -161,7 +173,12 @@ export function connectToMaster(url: string, host: PluginHost, { onRun, onWatch 
       console.error('Master error', error)
     } else if (message.type === 'run-action') onRun(message as RunAction)
     else if (message.type === 'watch-actions') onWatch(message as WatchActions)
-    else if (message.type === 'plugin-sync' || message.type === 'plugin-secrets') {
+    else if (message.type === 'read-state') onRead(message as ReadState)
+    else if (message.type === 'steps-result') {
+      const result = message as StepsResult
+      stepRuns.get(result.requestId)?.(result)
+      stepRuns.delete(result.requestId)
+    } else if (message.type === 'plugin-sync' || message.type === 'plugin-secrets') {
       const received = message as PluginSync | PluginSecrets
       queue = queue
         .then(async () => {
@@ -263,6 +280,12 @@ export function connectToMaster(url: string, host: PluginHost, { onRun, onWatch 
     sendResult: (result) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(result))
     },
+    runSteps: (runId, key) =>
+      new Promise((resolve, reject) => {
+        const message: RunSteps = { type: 'run-steps', requestId: uuid(), runId, key }
+        stepRuns.set(message.requestId, (result) => (result.ok ? resolve() : reject(new Error(result.error.message))))
+        socket.send(JSON.stringify(message))
+      }),
     close: () => socket.close(),
   }
 }

@@ -1,6 +1,6 @@
 <template>
   <div class="enum-input">
-    <select :id="inputId" :value="modelValue" class="select-field" @change="onChange">
+    <select :id="inputId" :value="modelValue" class="text-input" @change="onChange">
       <option v-if="modelValue && !normalized.some((option) => option.value === modelValue)" :value="modelValue">
         {{ modelValue }}
       </option>
@@ -46,12 +46,7 @@ const onChange = (event: Event) => {
 </script>
 
 <style lang="postcss" scoped>
-.select-field {
+.text-input {
   width: 100%;
-  padding: 0.5rem;
-  border: var(--border-width) solid var(--color-input-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-input-bg);
-  color: var(--color-text-strong);
 }
 </style>

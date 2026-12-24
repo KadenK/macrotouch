@@ -29,6 +29,9 @@
         <div v-if="$slots.search" class="modal-search">
           <slot name="search"></slot>
         </div>
+        <div v-if="$slots.bar" class="modal-bar">
+          <slot name="bar"></slot>
+        </div>
         <div class="modal-body">
           <slot></slot>
         </div>
@@ -49,8 +52,8 @@ interface Props {
   fixedSize?: boolean
   wide?: boolean
   /**
-   * Open centred, then keep the top edge where it opened, so content that
-   * changes size grows downward instead of moving everything above it.
+   * Open near the top and keep the top edge there, so content that changes
+   * size grows downward, with room to, instead of moving everything above it.
    */
   holdPosition?: boolean
 }
@@ -73,7 +76,7 @@ const isOpen = computed({
 })
 
 const container = ref<HTMLElement | null>(null)
-/** Where the top edge settled when the modal opened, while `holdPosition` holds it there. */
+/** Where the top edge went when the modal opened, while `holdPosition` holds it there. */
 const heldTop = ref<number | null>(null)
 
 watch(
@@ -83,7 +86,8 @@ watch(
     if (!open || !props.holdPosition) return
     // Measured after the first centred render.
     await nextTick()
-    if (isOpen.value && container.value) heldTop.value = container.value.getBoundingClientRect().top
+    if (isOpen.value && container.value)
+      heldTop.value = Math.min(container.value.getBoundingClientRect().top, window.innerHeight * 0.08)
   },
   { immediate: true },
 )
@@ -124,12 +128,12 @@ const close = () => {
 .modal-container--fixed {
   width: 600px;
   height: 80vh;
-  max-width: none;
+  max-width: 100%;
   max-height: none;
 }
 
 .modal-container--wide {
-  max-width: 880px;
+  max-width: 960px;
   max-height: calc(100vh - 2rem);
 }
 
@@ -175,6 +179,12 @@ const close = () => {
 
 .modal-search {
   flex-shrink: 0;
+}
+
+.modal-bar {
+  flex-shrink: 0;
+  padding: 0.25rem 1.5rem 1rem;
+  border-bottom: var(--border-width) solid var(--color-border);
 }
 
 .modal-body {

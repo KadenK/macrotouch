@@ -1,9 +1,12 @@
-<template><component :is="tag" ref="element" class="plugin-element" @trigger="trigger" @change="change" /></template>
+<template>
+  <component :is="tag" ref="element" class="plugin-element" @trigger="trigger" @change="change"><slot /></component>
+</template>
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 const props = defineProps<{ tag: string; properties: Record<string, unknown> }>()
 const emit = defineEmits<{ trigger: [value: unknown]; change: [value: unknown] }>()
 const element = ref<HTMLElement>()
+defineExpose({ element })
 let ready = false
 function assign() {
   if (ready && element.value) Object.assign(element.value, props.properties)

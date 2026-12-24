@@ -58,6 +58,7 @@ const isMacro = (v: unknown): boolean =>
   isObj(v) &&
   isStr(v.id) &&
   (v.nodeId === undefined || isStr(v.nodeId)) &&
+  (v.parameters === undefined || isObj(v.parameters)) &&
   (v.face === undefined || isStr(v.face)) &&
   (v.faceSettings === undefined || isObj(v.faceSettings)) &&
   hasValidImages(v)
@@ -257,6 +258,9 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
       if (!isStr(parsed.requestId) || typeof parsed.ok !== 'boolean') {
         return fail('action-result requires requestId and ok')
       }
+      return parsed as unknown as ActionServerToMasterMessage
+    case 'run-steps':
+      if (!isStr(parsed.requestId) || !isStr(parsed.runId) || !isStr(parsed.key)) return fail('Invalid run-steps')
       return parsed as unknown as ActionServerToMasterMessage
     case 'action-state':
       if (!Array.isArray(parsed.states) || !parsed.states.every((e) => isObj(e) && isStr(e.key))) {

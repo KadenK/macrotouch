@@ -10,7 +10,7 @@ export default definePlugin({
     {
       id: 'hello',
       label: 'Say hello',
-      actionFields: [],
+      settings: [],
       execute: (_parameters, ctx) => ctx.log.log('Hello!'),
     },
   ],

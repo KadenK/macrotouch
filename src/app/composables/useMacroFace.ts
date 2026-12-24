@@ -1,11 +1,15 @@
 import { defineComponent, h, markRaw, shallowRef } from 'vue'
 import type { Component } from 'vue'
 import {
+  colorLevels,
   compatibleFaces,
+  faceStyle,
   resolveFace,
+  type ColorLevelsSetting,
   type FaceDescriptor,
   type FacePart,
   type FaceSetting,
+  type FaceStyle,
   type FaceTarget,
   type InstalledPlugin,
 } from '~~/packages/shared/types/plugin'
@@ -43,7 +47,7 @@ export { macroImageSrc } from '~/composables/useMacroImage'
  * remote has no catalog.
  *
  * Each face lists the face settings it depends on, which the macro editor shows
- * on its right side in order; the macro holds their values (`components/macro/face-settings/`). Standard faces
+ * in its face block in order; the macro holds their values (`components/macro/settings/`). Standard faces
  * live in `components/macro/faces/`; plugin faces are custom elements from the
  * plugin's `ui.mjs`.
  */
@@ -91,6 +95,11 @@ export interface FaceSettingProps {
   parts?: FacePart[]
 }
 
+/** An action's made-up `preview` reading, shaped like a live one, so faces draw it the same way in the editor. */
+export function previewEntry(state: Pick<ActionStateInfo, 'preview'> | undefined): ActionStateEntry | undefined {
+  return state?.preview === undefined ? undefined : { key: '', nodeId: '', value: state.preview, updatedAt: 0 }
+}
+
 /** The value of the `text` face setting, used by the value face. */
 export interface TextFaceSetting {
   size: 'auto' | 'small' | 'medium' | 'large'
@@ -102,50 +111,93 @@ export function textFaceSetting(macro: Pick<Macro, 'faceSettings'>): TextFaceSet
   return { size: saved.size ?? 'auto', prefix: saved.prefix ?? '', suffix: saved.suffix ?? '' }
 }
 
-/**
- * The value of the `slider` and `meter` face settings: how a 0-to-1 reading is
- * drawn by the slider face and its read-only twin, the meter face.
- */
-export interface RangeFaceSetting {
-  /** `auto` picks by size, see {@link resolveRangeLayout}. */
-  layout: 'auto' | SliderLayout
-  /** Circular only: where the macro's icon goes. */
-  iconSlot: 'bottom' | 'center'
-  /** Circular only: where the reading is written, if anywhere. */
-  valueSlot: 'none' | 'bottom' | 'center'
+export type RangeSlot = 'none' | 'bottom' | 'center'
+
+/** The styles of the slider and meter faces. */
+export const RANGE_STYLES: readonly (FaceStyle & { id: SliderLayout })[] = [
+  { id: 'circular', label: 'Ring', icon: 'mt:style-ring' },
+  { id: 'horizontal', label: 'Bar', icon: 'mt:style-bar' },
+  { id: 'vertical', label: 'Tall bar', icon: 'mt:style-tall-bar' },
+]
+
+/** What a ring or bar shows. Each style has its own. */
+export interface RangeContents {
+  /** Where a ring puts the macro's icon, if anywhere. A bar has it at its start, unless `none`. */
+  iconSlot: RangeSlot
+  /** Where a ring writes the reading, if anywhere. A bar has it at its end, unless `none`. */
+  valueSlot: RangeSlot
   /** What is written: the percentage, or the reading's own text (`15.9 GB`) where the action gives one. */
   show: 'percent' | 'text'
+}
+
+/**
+ * The value of the `slider` and `meter` face settings: how a 0-to-1 reading is
+ * drawn by the slider face and its read-only twin, the meter face. Read it with
+ * {@link rangeLook}.
+ */
+export interface RangeFaceSetting {
+  /** What each style shows, by its id, where the user or the editor set it. */
+  styles?: Partial<Record<SliderLayout, Partial<RangeContents>>>
   /** The action's own preferred layout, copied from its state when the editor saved. The remote has no catalog. */
   defaultLayout?: SliderLayout
+  /** The state is read-only, so a tap can run the action without a value. Copied from it like `defaultLayout`. */
+  tap?: boolean
+  /** From before styles: the layout, and what its ring showed. Bars only ever showed the icon. */
+  layout?: 'auto' | SliderLayout
+  iconSlot?: RangeSlot
+  valueSlot?: RangeSlot
+  show?: 'percent' | 'text'
 }
 
-function rangeFaceSetting(
-  saved: Partial<RangeFaceSetting>,
-  defaults: Pick<RangeFaceSetting, 'iconSlot' | 'valueSlot'>,
-): RangeFaceSetting {
+const BAR_CONTENTS = { iconSlot: 'bottom', valueSlot: 'none' } as const
+/** What each style shows until the user changes it, and the style of a square cell. */
+const RANGE_DEFAULTS = {
+  // The ring itself is the control, so it only has the icon, in its gap.
+  slider: {
+    square: 'horizontal',
+    circular: { iconSlot: 'bottom', valueSlot: 'none' },
+    horizontal: BAR_CONTENTS,
+    vertical: BAR_CONTENTS,
+  },
+  // Reading it is the point, so the ring has the number in its centre.
+  meter: {
+    square: 'circular',
+    circular: { iconSlot: 'bottom', valueSlot: 'center' },
+    horizontal: BAR_CONTENTS,
+    vertical: BAR_CONTENTS,
+  },
+} as const
+
+/**
+ * How a macro's slider or meter is drawn: its style, and what that style shows.
+ * The style is the user's choice, else the action's default, else by shape: a
+ * wide cell is horizontal and a tall one vertical; a square one is a ring to
+ * view, a bar to use. The editor passes the action's state, whose defaults may
+ * not be saved on the macro yet.
+ */
+export function rangeLook(
+  key: 'slider' | 'meter',
+  macro: Pick<Macro, 'faceSettings' | 'span'>,
+  state?: ActionStateInfo,
+): RangeContents & { style: SliderLayout; tap: boolean } {
+  const saved = (macro.faceSettings?.[key] ?? {}) as RangeFaceSetting
+  const defaults = RANGE_DEFAULTS[key]
+  const { rows, columns } = macro.span ?? { rows: 1, columns: 1 }
+  const style =
+    RANGE_STYLES.find((item) => item.id === macro.faceSettings?.style)?.id ??
+    (saved.layout && saved.layout !== 'auto' ? saved.layout : undefined) ??
+    state?.defaultLayout ??
+    saved.defaultLayout ??
+    (rows > columns ? 'vertical' : columns > rows ? 'horizontal' : defaults.square)
+  const own = { ...(style === 'circular' ? saved : {}), ...saved.styles?.[style] }
   return {
-    layout: saved.layout ?? 'auto',
-    show: saved.show === 'text' ? 'text' : 'percent',
-    iconSlot: saved.iconSlot ?? defaults.iconSlot,
-    valueSlot: saved.valueSlot ?? defaults.valueSlot,
-    ...(saved.defaultLayout ? { defaultLayout: saved.defaultLayout } : {}),
+    style,
+    iconSlot: own.iconSlot ?? defaults[style].iconSlot,
+    valueSlot: own.valueSlot ?? defaults[style].valueSlot,
+    // Readings that carry text start on it in the editor, which then saves that.
+    show: own.show ?? (state?.readingText ? 'text' : 'percent'),
+    tap: saved.tap === true,
   }
-}
-
-/** The slider's: the icon in the ring's gap and no written value, since the ring itself is the control. */
-export function sliderFaceSetting(macro: Pick<Macro, 'faceSettings'>): RangeFaceSetting {
-  return rangeFaceSetting((macro.faceSettings?.slider ?? {}) as Partial<RangeFaceSetting>, {
-    iconSlot: 'bottom',
-    valueSlot: 'none',
-  })
-}
-
-/** The meter's: the icon in the ring's gap and the reading in its centre, since reading it is the point. */
-export function meterFaceSetting(macro: Pick<Macro, 'faceSettings'>): RangeFaceSetting {
-  return rangeFaceSetting((macro.faceSettings?.meter ?? {}) as Partial<RangeFaceSetting>, {
-    iconSlot: 'bottom',
-    valueSlot: 'center',
-  })
 }
 
 /**
@@ -168,26 +220,12 @@ export function isIdle(entry: ActionStateEntry | undefined): boolean {
   return entry?.value === undefined || entry.value === null
 }
 
-/**
- * The layout a slider or meter is drawn with: the user's choice, else the
- * action's default, else by shape. A wide cell is horizontal and a tall one
- * vertical; a square one is `square` (a ring to view, a bar to use).
- */
-export function resolveRangeLayout(
-  setting: RangeFaceSetting,
-  span: { rows: number; columns: number } | undefined,
-  square: SliderLayout,
-): SliderLayout {
-  if (setting.layout !== 'auto') return setting.layout
-  if (setting.defaultLayout) return setting.defaultLayout
-  const { rows, columns } = span ?? { rows: 1, columns: 1 }
-  if (rows > columns) return 'vertical'
-  if (columns > rows) return 'horizontal'
-  return square
-}
-
 export interface MacroFace extends FaceDescriptor {
   label: string
+  /** Stands for the face where the user chooses one, if it has no styles. */
+  icon?: string
+  /** The style a macro has before the user picks one, where that isn't simply the first. */
+  startingStyle?: (macro: Macro, state: ActionStateInfo | undefined) => string
   display: Component
   settings: FaceSetting[]
   /** What the `parts` face setting offers to leave out. */
@@ -201,20 +239,37 @@ export const MEDIA_FACE_PARTS: FacePart[] = [
   { id: 'artist', label: 'Artist' },
 ]
 
+/** The color levels to start editing from: the user's, else the action's defaults. */
+export function startingLevels(macro: Macro, state: ActionStateInfo | undefined): ColorLevelsSetting {
+  const saved = macro.faceSettings?.levels as Partial<ColorLevelsSetting> | undefined
+  if (saved?.custom) return { levels: colorLevels(macro), custom: true }
+  return { levels: state?.defaultLevels ?? colorLevels(macro) }
+}
+
 const standardFaces: MacroFace[] = [
   {
     id: 'core/icon',
     label: 'Icon',
+    icon: 'ic:round-image',
     accepts: ['none', 'toggle'],
     display: IconFace,
     settings: ['icon', 'colors', 'stateIcons'],
   },
-  { id: 'core/value', label: 'Value', accepts: ['text'], display: ValueFace, settings: ['colors', 'text', 'idle'] },
+  {
+    id: 'core/value',
+    label: 'Text',
+    icon: 'ic:round-text-fields',
+    accepts: ['text'],
+    display: ValueFace,
+    settings: ['colors', 'text', 'idle'],
+  },
   {
     id: 'core/slider',
     label: 'Slider',
     accepts: ['range'],
     setsValue: true,
+    styles: RANGE_STYLES,
+    startingStyle: (macro, state) => rangeLook('slider', macro, state).style,
     display: SliderFace,
     settings: ['icon', 'colors', 'slider', 'levels'],
   },
@@ -222,8 +277,10 @@ const standardFaces: MacroFace[] = [
     id: 'core/meter',
     label: 'Meter',
     accepts: ['range'],
+    styles: RANGE_STYLES,
+    startingStyle: (macro, state) => rangeLook('meter', macro, state).style,
     display: MeterFace,
-    settings: ['icon', 'colors', 'meter', 'levels', 'idle'],
+    settings: ['icon', 'colors', 'meter', 'idle', 'levels'],
   },
   {
     id: 'core/media',
@@ -260,14 +317,39 @@ export function facesFor(targets: readonly FaceTarget[], namedFaceId?: string): 
   return compatibleFaces(allFaces(), targets, namedFaceId)
 }
 
+/** One look the editor offers: a face, in one of its styles if it has any. */
+export interface FaceLook {
+  face: MacroFace
+  style?: FaceStyle
+}
+
+/**
+ * Every look to choose from among some faces. A face that only displays is
+ * left out beside one with the same styles that can also be used (the meter
+ * beside the slider), unless it is the one in use.
+ */
+export function faceLooks(faces: readonly MacroFace[], currentFaceId: string): FaceLook[] {
+  const isTwin = (face: MacroFace) =>
+    !!face.styles && !face.setsValue && faces.some((other) => other.setsValue && other.styles === face.styles)
+  return faces
+    .filter((face) => face.id === currentFaceId || !isTwin(face))
+    .flatMap((face): FaceLook[] => (face.styles?.length ? face.styles.map((style) => ({ face, style })) : [{ face }]))
+}
+
+/** The id of the style a macro is drawn in by a face, if the face has any. */
+export function currentStyle(face: MacroFace, macro: Macro, state: ActionStateInfo | undefined): string | undefined {
+  return face.startingStyle?.(macro, state) ?? faceStyle(macro, face.styles)
+}
+
 /**
  * The face settings the editor shows for a face. `stateIcons` only applies to
- * toggle actions, and then supplies the icons itself, so `icon` is dropped.
+ * toggle actions, and then holds every icon and color, so `icon` and `colors`
+ * are dropped.
  */
 export function faceSettingsFor(face: MacroFace, kind?: ActionStateKind): FaceSetting[] {
   const perState = kind === 'toggle' && face.settings.includes('stateIcons')
   return face.settings.filter((setting) =>
-    setting === 'stateIcons' ? perState : setting === 'icon' ? !perState : true,
+    setting === 'stateIcons' ? perState : setting === 'icon' || setting === 'colors' ? !perState : true,
   )
 }
 
@@ -285,6 +367,8 @@ export function setPluginFaces(plugins: InstalledPlugin[]) {
       label: `${face.label} (${plugin.label})`,
       settings: face.settings ?? ['colors'],
       ...(face.parts ? { parts: face.parts } : {}),
+      ...(face.icon ? { icon: face.icon } : {}),
+      ...(face.styles ? { styles: face.styles } : {}),
       ...(face.accepts ? { accepts: face.accepts } : {}),
       // The plugin's custom element, given the same props as the standard faces.
       display: markRaw(

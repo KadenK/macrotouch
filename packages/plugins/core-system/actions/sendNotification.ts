@@ -20,7 +20,7 @@ const action = defineAction({
   label: 'Send Notification',
   description: 'Show a desktop notification.',
   icon: 'ic:baseline-notifications',
-  actionFields: [
+  settings: [
     {
       key: 'title',
       label: 'Title',

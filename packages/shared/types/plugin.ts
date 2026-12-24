@@ -118,7 +118,7 @@ export interface PluginManifest {
   platforms?: PluginOS[]
   /** Server entry, relative to the package. Default `server.mjs`. Ignored for built-ins. */
   server?: string
-  /** Optional browser entry that defines the plugin's faces and face settings as custom elements. */
+  /** Optional browser entry that defines the plugin's custom elements: faces, settings and layouts. */
   ui?: string
   icon?: string
   settings?: PluginSettingField[]
@@ -216,7 +216,7 @@ export interface InstalledPlugin {
   /** From the manifest, so the editor can draw the settings form even with no node online. */
   settingFields?: PluginSettingField[]
   icon?: string
-  /** Where the browser loads the plugin's faces from, e.g. `/plugins/<id>/<sha>/ui.mjs`. */
+  /** Where the browser loads the plugin's custom elements from, e.g. `/plugins/<id>/<sha>/ui.mjs`. */
   uiUrl?: string
   /** Faces the plugin's `ui.mjs` defines. */
   faces?: PluginFaceManifest[]
@@ -275,6 +275,29 @@ export interface FaceDescriptor {
    * for a read-only state (`ActionStateInfo.readOnly`).
    */
   setsValue?: boolean
+  /** The ways it can be drawn, for the user to choose from. Left out, there is one. */
+  styles?: readonly FaceStyle[]
+}
+
+/**
+ * One way a face can be drawn, e.g. a meter's ring or bar. The editor offers
+ * each by its icon and label, and saves the chosen one's id in
+ * `Macro.faceSettings.style`; read it with {@link faceStyle}.
+ */
+export interface FaceStyle {
+  id: string
+  label: string
+  /** A library icon of its shape, e.g. `ic:round-speed`. */
+  icon?: string
+}
+
+/** The style a macro is drawn in: the one the user chose, else the face's first. */
+export function faceStyle(
+  macro: { faceSettings?: Record<string, unknown> },
+  styles: readonly FaceStyle[] | undefined,
+): string | undefined {
+  const saved = macro.faceSettings?.style
+  return (styles?.find((style) => style.id === saved) ?? styles?.[0])?.id
 }
 
 /**
@@ -367,16 +390,16 @@ export function resolveFace(
 }
 
 /**
- * One face setting, such as the icon or the colors, edited on the right of the
- * macro editor. Each face lists the face settings it depends on, in order, and
- * the macro holds their values.
+ * One face setting, such as the icon or the colors, edited in the macro
+ * editor's face block. Each face lists the face settings it depends on, in
+ * order, and the macro holds their values.
  *
  * Standard face settings:
  * - `icon`: the macro's icon.
  * - `colors`: foreground and background colors.
- * - `stateIcons`: an icon and colors per live value (toggle actions).
+ * - `stateIcons`: an icon and colors per live value. Shown for toggle actions, in place of `icon` and `colors`.
  * - `text`: size, prefix and suffix of a shown value (saved in `Macro.faceSettings.text`).
- * - `slider`: layout of a slider, and where a circular one puts its icon and value (saved in `Macro.faceSettings.slider`).
+ * - `slider`: what a slider shows, and where a ring puts it (saved in `Macro.faceSettings.slider`).
  * - `meter`: the same for a meter, the slider's read-only twin (saved in `Macro.faceSettings.meter`).
  * - `levels`: colors a range's fill takes past set points, e.g. red from 90% ({@link ColorLevel}; saved in
  *   `Macro.faceSettings.levels`, read with {@link colorLevels} and {@link levelColor}).
@@ -479,6 +502,10 @@ export interface PluginFaceManifest {
   settings?: FaceSetting[]
   /** Parts the user can leave out, when `settings` lists `parts`. */
   parts?: FacePart[]
+  /** A library icon standing for the face where the user chooses one, if it has no `styles`. */
+  icon?: string
+  /** The ways it can be drawn, for the user to choose from. Read the chosen one with `faceStyle(macro, styles)`. */
+  styles?: FaceStyle[]
   /**
    * The state kinds it can draw (`none` for actions with no live state), so the
    * editor offers it for any action reporting one, even another plugin's: a
@@ -499,26 +526,24 @@ export function isFaceManifest(value: unknown): value is PluginFaceManifest {
       typeof (s as PluginFaceSetting).id === 'string' &&
       typeof (s as PluginFaceSetting).element === 'string' &&
       ((s as PluginFaceSetting).label === undefined || typeof (s as PluginFaceSetting).label === 'string'))
+  const isLabelledList = (list: unknown) =>
+    list === undefined ||
+    (Array.isArray(list) && list.every((item) => typeof item?.id === 'string' && typeof item?.label === 'string'))
   return (
     typeof face.id === 'string' &&
     typeof face.label === 'string' &&
     typeof face.element === 'string' &&
+    (face.icon === undefined || typeof face.icon === 'string') &&
     (face.settings === undefined || (Array.isArray(face.settings) && face.settings.every(isSetting))) &&
     (face.accepts === undefined ||
       (Array.isArray(face.accepts) && face.accepts.every((k) => k === 'none' || isStateKind(k)))) &&
-    (face.parts === undefined ||
-      (Array.isArray(face.parts) &&
-        face.parts.every(
-          (p) =>
-            !!p &&
-            typeof p === 'object' &&
-            typeof (p as FacePart).id === 'string' &&
-            typeof (p as FacePart).label === 'string',
-        )))
+    isLabelledList(face.parts) &&
+    isLabelledList(face.styles) &&
+    (!face.styles || (face.styles as FaceStyle[]).every((s) => s.icon === undefined || typeof s.icon === 'string'))
   )
 }
 
-/** One choice in a field whose options a plugin supplies at runtime (`list-options`). */
+/** One choice of an action setting, listed by the action or supplied by the plugin at runtime (`list-options`). */
 export interface ActionOption {
   value: string
   label?: string

@@ -5,7 +5,7 @@
         :id="inputId"
         type="text"
         :value="modelValue"
-        class="input-field"
+        class="text-input"
         placeholder="Paste a file or folder path"
         @input="onInput"
       />
@@ -79,11 +79,9 @@ const browse = async (kind: PathKind) => {
   width: 100%;
 }
 
-.input-field {
+.text-input {
   flex: 1;
-  padding: 0.5rem;
-  border: var(--border-width, 1px) solid var(--v-border-color, #ccc);
-  border-radius: 4px;
+  min-width: 0;
 }
 
 .browse-button {

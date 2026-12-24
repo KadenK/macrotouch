@@ -14,7 +14,17 @@
  *   erases on compile, which keeps this safe to import from Electron too.
  */
 
-import type { ActionResult, ActionStateMessage, MacroTrigger, RunAction, ViewScreen, WatchActions } from './actions'
+import type {
+  ActionResult,
+  ActionStateMessage,
+  MacroTrigger,
+  ReadState,
+  RunAction,
+  RunSteps,
+  StepsResult,
+  ViewScreen,
+  WatchActions,
+} from './actions'
 import type { StateCommand } from './commands'
 import type { ProtocolErrorMessage } from './errors'
 import type { ActionServerHello, CatalogsMessage, EditorHello, Hello, RemoteHello, Snapshot } from './handshake'
@@ -106,12 +116,14 @@ export type MasterToClientMessage =
   | ProtocolErrorMessage
 
 /** Action Server to master. `enroll` is pre-auth. */
-export type ActionServerToMasterMessage = ActionServerHello | Enroll | ActionResult | ActionStateMessage
+export type ActionServerToMasterMessage = ActionServerHello | Enroll | ActionResult | ActionStateMessage | RunSteps
 
 /** Master to Action Server. */
 export type MasterToActionServerMessage =
   | Enrolled
   | RunAction
+  | ReadState
+  | StepsResult
   | WatchActions
   | Quit
   | PluginSync

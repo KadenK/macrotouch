@@ -27,7 +27,7 @@ const action = defineAction({
   label: 'Type Text',
   description: 'Type the specified text.',
   icon: 'ic:baseline-text-fields',
-  actionFields: [
+  settings: [
     {
       key: 'text',
       label: 'Text',

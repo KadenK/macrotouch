@@ -5,15 +5,19 @@ import type {
   ProtocolError,
   ProtocolRole,
   StateCommand,
+  StepsResult,
 } from '../../packages/shared/protocol'
 import { PluginRegistry } from './plugin-registry'
-import { actionStateKey, type Macro } from '../../packages/shared/types'
+import type { Macro } from '../../packages/shared/types'
+import { MULTI_STEP_ACTION, macroStateSource } from '../../packages/shared/types/steps'
 import { PROTOCOL_VERSION } from '../../packages/shared/protocol'
 import { ActionStateHub } from './action-state'
 import { ActionRouter } from './action-router'
 import { ActionServerRegistry } from './action-server-registry'
-import { type PairingService } from './pairing'
-import { DeviceStore, cookieSecret, deviceInfo, validOrigin } from './devices'
+import { StepRunner } from './step-runner'
+import type { PairingService } from './pairing'
+import type { DeviceStore } from './devices'
+import { cookieSecret, deviceInfo, validOrigin } from './devices'
 import type { MacroState } from '../../packages/shared/types/state'
 import { StateFile } from './state-file'
 import { MacroImages, collectImageRefs } from './macro-images'
@@ -93,6 +97,7 @@ export function startGateway(port: number, options: GatewayOptions) {
   plugins.setCurrentState(() => store.getState().plugins)
   const nodes = new ActionServerRegistry()
   const router = new ActionRouter(nodes)
+  const steps = new StepRunner(router, (macroId) => actionState.progressChanged(macroId))
 
   const wss = new WebSocketServer({ port })
 
@@ -126,6 +131,7 @@ export function startGateway(port: number, options: GatewayOptions) {
         }
       }
     },
+    (macroId, kind) => steps.progress(macroId, kind),
   )
 
   const send = (socket: WebSocketConnection, msg: MasterToClientMessage) => {
@@ -163,8 +169,8 @@ export function startGateway(port: number, options: GatewayOptions) {
     if (devices.get(client.deviceId!)?.settings.allowedScreenIds == null) return undefined
     return new Set(
       Object.values(filtered(client).macros)
-        .filter((macro) => macro.actionId)
-        .map((macro) => actionStateKey(macro.actionId!, macro.parameters, macro.nodeId, macro.stateKind)),
+        .map((macro) => macroStateSource(macro)?.key)
+        .filter((key) => key !== undefined),
     )
   }
   const snapshot = (client: Client) => {
@@ -518,6 +524,20 @@ export function startGateway(port: number, options: GatewayOptions) {
         return
       }
 
+      if (msg.type === 'run-steps') {
+        const owner = client.role === 'action-server' ? router.runOwner(socket, msg.runId) : undefined
+        if (!owner) {
+          sendError(socket, { code: 'forbidden', message: 'No such run on this node' }, msg.requestId)
+          return
+        }
+        // The steps come from the macro the master sent out, never from the node.
+        void steps.start(owner.macroId, owner.parameters?.[msg.key]).then((outcome) => {
+          const result: StepsResult = { type: 'steps-result', requestId: msg.requestId, ...outcome }
+          if (socket.readyState === 1) socket.send(JSON.stringify(result))
+        })
+        return
+      }
+
       if (client.role === 'action-server') {
         sendError(socket, {
           code: 'invalid-message',
@@ -588,7 +608,7 @@ export function startGateway(port: number, options: GatewayOptions) {
           sendError(socket, { code: 'forbidden', message: 'Editor required' }, msg.requestId)
           return
         }
-        router.forward(msg, socket)
+        void router.forward(msg, socket)
         return
       }
 
@@ -602,7 +622,17 @@ export function startGateway(port: number, options: GatewayOptions) {
           console.warn('Received macro trigger for unknown macro ID', msg.macroId)
           return
         }
-        router.trigger(macro, msg.requestId, socket, msg.value)
+        if (!macro.actionId) return
+        const run =
+          macro.actionId === MULTI_STEP_ACTION
+            ? steps.press(macro)
+            : router.run(macro, {
+                value: msg.value,
+                client: socket,
+                owner: { macroId: macro.id, parameters: macro.parameters },
+              })
+        // Whether it worked, not what it returned: a command's output is no business of the device that ran it.
+        void run.then((outcome) => router.reply(socket, msg.requestId, outcome.ok ? { ok: true } : outcome))
         return
       }
 
@@ -656,6 +686,7 @@ export function startGateway(port: number, options: GatewayOptions) {
         scheduleImageSweep()
         broadcast(result)
         if (msg.type === 'delete-plugin' || msg.type === 'update-plugin') syncAll()
+        steps.prune((macroId) => !!store.getState().macros[macroId])
         // The edit may have bound, unbound or moved a stateful macro on a viewed screen.
         actionState.recompute()
       }

@@ -10,13 +10,14 @@
  * plugin installs `@macrotouch/plugin-sdk` from npm and bundles it (it is types plus a few small helpers).
  */
 import type { OSPlatform } from '../shared/platform'
-import type { ActionField, ActionStateInfo } from '../shared/types/action'
+import type { ActionLayout, ActionSetting, ActionStateInfo } from '../shared/types/action'
 import type { ActionAppearance, ActionStateReading, ActionStateValue, MediaInfo } from '../shared/types/actionState'
 import type { ActionOption, Availability, PluginActionManifest, PluginManifest, PluginOS } from '../shared/types/plugin'
 import type { PluginTestResult } from '../shared/protocol/plugins'
 
 export type {
-  ActionField,
+  ActionLayout,
+  ActionSetting,
   ActionOption,
   ActionStateInfo,
   ActionStateValue,
@@ -31,6 +32,8 @@ export type {
 export { ActionType } from '../shared/types/action'
 /** For a face's `ui.mjs`: which of its declared parts a macro shows (the `parts` face setting). */
 export { shownFaceParts, type FacePart } from '../shared/types/plugin'
+/** For a face's `ui.mjs`: which of its declared styles a macro is drawn in. */
+export { faceStyle, type FaceStyle } from '../shared/types/plugin'
 /** For a face's `ui.mjs` that draws a range: its value and text, and the color its `levels` face setting gives it. */
 export { rangeValue, rangeText, type RangeReading } from '../shared/types/action'
 export { colorLevels, levelColor, type ColorLevel } from '../shared/types/plugin'
@@ -54,7 +57,19 @@ export interface PluginContext {
   spawn(command: string, args: string[]): Promise<string>
 }
 
-export type ActionHandler = (parameters: Parameters, ctx: PluginContext) => unknown | Promise<unknown>
+/** What a running action gets: the plugin's context, plus what only makes sense during a run. */
+export interface ActionContext extends PluginContext {
+  /**
+   * Run the steps in one of this action's settings of type `steps`, by its key.
+   * MacroTouch runs them, on whichever computers they name. Resolves when they
+   * have all finished; rejects when one fails. A long run outlives the action's
+   * own 30 seconds, so return without waiting if that is fine.
+   */
+  runSteps(key: string): Promise<void>
+}
+
+/** What it returns is the step's output in a Multi-Step macro. */
+export type ActionHandler = (parameters: Parameters, ctx: ActionContext) => unknown | Promise<unknown>
 
 /** A code-side check: same result shape as the manifest's templated checks. */
 export type CodeCheck = (ctx: PluginContext, parameters?: Parameters) => Availability | Promise<Availability>
@@ -74,7 +89,10 @@ export interface PluginAction extends PluginActionManifest {
   /** Short id; the full id is `<pluginId>/<id>`. */
   id: string
   label: string
-  actionFields: ActionField[]
+  /** What the user sets for each macro, in order. Their values arrive as `parameters`. */
+  settings?: ActionSetting[]
+  /** How the macro editor arranges the settings and the face. Left out: two columns. */
+  layout?: ActionLayout
   /** Runs on every supported OS. Give this or `impl`. */
   execute?: ActionHandler
   /** Per-OS code; an OS with no entry is unsupported. */
@@ -84,7 +102,7 @@ export interface PluginAction extends PluginActionManifest {
   check?: CodeCheck
   /** Escape hatch for readiness the manifest's checks can't express. */
   isReady?: CodeCheck
-  /** Runtime options for fields marked `dynamicOptions`, keyed by field key. */
+  /** Runtime options for settings marked `dynamicOptions`, by setting key. */
   options?: Record<string, (parameters: Parameters, ctx: PluginContext) => ActionOption[] | Promise<ActionOption[]>>
 }
 

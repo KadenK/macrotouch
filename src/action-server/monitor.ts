@@ -198,6 +198,40 @@ export class StateMonitor {
   private failures = new Map<ActionStateKey, number>()
   private pushLast = new Map<ActionStateKey, string>()
 
+  /**
+   * One reading of an action nobody need be watching, for a step's condition.
+   * Throws when it can't be had, where a watched one would only read as `null`.
+   */
+  async readOnce(
+    actionId: string,
+    parameters: WatchedAction['parameters'],
+    kind: WatchedAction['kind'],
+  ): Promise<ActionStateReading> {
+    const item = this.host.get(actionId)
+    const state = findActionState(item?.action.states, parameters, kind)
+    if (!item || !state) throw new Error('This action has no live state')
+    let stop: (() => void) | undefined
+    try {
+      return toJson(
+        await withTimeout(
+          () =>
+            state.get
+              ? state.get(parameters, item.ctx)
+              : // Push-only: its first report is the reading.
+                new Promise<ActionStateReading>((resolve) => {
+                  stop = state.subscribe?.(parameters, resolve, item.ctx)
+                }),
+          5000,
+          'Reading the live state timed out',
+        ),
+      )
+    } catch (error) {
+      throw new Error(redactSecrets(errorText(error), item.ctx.secrets), { cause: error })
+    } finally {
+      if (stop) this.unsubscribe(stop)
+    }
+  }
+
   private async read(w: WatchedAction): Promise<ActionStateReading> {
     const item = this.host.get(w.actionId)
     const state = findActionState(item?.action.states, w.parameters, w.kind)

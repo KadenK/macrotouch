@@ -5,6 +5,11 @@ var ActionType = /* @__PURE__ */ ((ActionType2) => {
   ActionType2["Enum"] = "enum";
   ActionType2["ExecutablePath"] = "executablePath";
   ActionType2["KeyCombo"] = "keyCombo";
+  ActionType2["Number"] = "number";
+  ActionType2["Boolean"] = "boolean";
+  ActionType2["Color"] = "color";
+  ActionType2["Steps"] = "steps";
+  ActionType2["StepState"] = "stepState";
   return ActionType2;
 })(ActionType || {});
 function rangeValue(reading) {
@@ -18,6 +23,10 @@ function rangeText(reading) {
 
 // packages/shared/types/plugin.ts
 var PLUGIN_PACKAGE_LIMITS = { maxFiles: 500, maxTotalBytes: 20 * 1024 * 1024 };
+function faceStyle(macro, styles) {
+  const saved = macro.faceSettings?.style;
+  return (styles?.find((style) => style.id === saved) ?? styles?.[0])?.id;
+}
 function colorLevels(macro) {
   const saved = macro.faceSettings?.levels;
   return Array.isArray(saved?.levels) ? saved.levels : [];
@@ -47,6 +56,7 @@ export {
   colorLevels,
   defineAction,
   definePlugin,
+  faceStyle,
   levelColor,
   missing,
   notReady,

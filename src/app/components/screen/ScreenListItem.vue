@@ -13,7 +13,13 @@
         />
       </div>
 
-      <button v-else type="button" class="screen-select" :aria-current="selected ? 'true' : undefined" @click="emit('select')">
+      <button
+        v-else
+        type="button"
+        class="screen-select"
+        :aria-current="selected ? 'true' : undefined"
+        @click="emit('select')"
+      >
         {{ screen.name }}
       </button>
     </template>
