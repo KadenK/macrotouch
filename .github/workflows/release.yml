@@ -8,6 +8,11 @@ on:
         type: choice
         options: [patch, minor, major]
         default: patch
+      sdk-bump:
+        description: Plugin SDK version bump, if its changelog has something unreleased
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: read
@@ -16,12 +21,12 @@ concurrency:
   group: release
 
 env:
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false' # packages are unsigned for now
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false' # no certificates for now; the macOS app is signed without one
 
 jobs:
   # Each package is built on its own platform: pnpm only installs the native binaries (sharp)
-  # for the machine it runs on. Every job works from the commit the run started on, and bumps
-  # the version locally; nothing is pushed until all the packages are built and tested.
+  # for the machine it runs on. Every job works from the commit the run started on, and raises
+  # the versions locally; nothing is pushed until all the packages are built and tested.
   package:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
@@ -47,6 +52,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # First, as it fails when there is nothing to release.
+      - name: Set the versions
+        shell: bash
+        run: node scripts/prepare-release.mjs "${{ inputs.bump }}" "${{ inputs.sdk-bump }}" "$RUNNER_TEMP/notes.md"
+
       - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v7
@@ -62,8 +72,13 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Set version
-        run: npm version "${{ inputs.bump }}" --no-git-tag-version
+      # Before the draft, so that the SDK can't fail once the app is out.
+      - name: Test, and build the plugin SDK
+        if: runner.os == 'Linux'
+        run: |
+          pnpm typecheck:protocol
+          pnpm test
+          pnpm build:sdk
 
       - run: pnpm build
 
@@ -108,10 +123,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          version=$(npm version "${{ inputs.bump }}" --no-git-tag-version | sed 's/^v//')
+          version=$(node scripts/prepare-release.mjs "${{ inputs.bump }}" "${{ inputs.sdk-bump }}" "$RUNNER_TEMP/notes.md")
           git commit -am "Release v${version}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # Changelog lines pushed during the build would conflict with the new heading: keep both sides.
+          echo 'CHANGELOG.md merge=union' >> .git/info/attributes # both changelogs
           # Does nothing unless the branch moved; the release still points at the commit that was built.
           git fetch origin "$GITHUB_REF_NAME"
           git merge --no-edit FETCH_HEAD
@@ -123,5 +140,5 @@ jobs:
           VERSION: ${{ steps.push.outputs.version }}
         run: |
           gh release create "v${VERSION}" release-artifacts/* \
-            --draft --title "v${VERSION}" --generate-notes \
+            --draft --title "v${VERSION}" --notes-file "$RUNNER_TEMP/notes.md" \
             --target "${{ steps.push.outputs.sha }}"

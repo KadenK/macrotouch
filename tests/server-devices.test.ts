@@ -133,6 +133,10 @@ test('secrets set while a computer is offline reach it when it is back', async (
   const secretsIn = (root: string) =>
     readFile(path.join(root, 'plugin-secrets', 'hello.json'), 'utf8').then(JSON.parse, () => undefined)
   await eventually('this computer has it', async () => (await secretsIn(server.data))?.token === 'new')
+  // It has them a moment before the master hears so.
+  await eventually('only the other is waited for', async () => {
+    return Object.keys(JSON.parse(await readFile(waiting, 'utf8'))).length === 1
+  })
   const saved = await readFile(waiting, 'utf8')
   assert.deepEqual(Object.values(JSON.parse(saved)), [{ hello: { token: 'new', gone: null } }], 'only for the other')
   if (process.platform !== 'win32') assert.equal((await stat(waiting)).mode & 0o777, 0o600)

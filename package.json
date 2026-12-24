@@ -129,6 +129,8 @@
         "!**/node_modules/@img/sharp-wasm32/**",
         "!**/node_modules/@emnapi/runtime/**"
       ],
+      "identity": "-",
+      "hardenedRuntime": false,
       "target": [
         "dmg"
       ]
@@ -142,6 +144,9 @@
       "target": [
         "nsis"
       ]
+    },
+    "nsis": {
+      "artifactName": "MacroTouch-Setup.exe"
     }
   },
   "author": {

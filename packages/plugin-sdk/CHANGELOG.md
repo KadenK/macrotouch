@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0
+## Unreleased
 
 - `macrotouch-plugin check` and `macrotouch-plugin pack`, so packing a plugin no longer takes a checkout of MacroTouch. They refuse file names that Windows can't have.
 - `ctx.signal`, aborted when an action's 30 seconds are up or MacroTouch quits. It needs a MacroTouch newer than 0.0.9.
