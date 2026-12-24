@@ -21,7 +21,7 @@ concurrency:
   group: release
 
 env:
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false' # packages are unsigned for now
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false' # no certificates for now; the macOS app is signed without one
 
 jobs:
   # Each package is built on its own platform: pnpm only installs the native binaries (sharp)

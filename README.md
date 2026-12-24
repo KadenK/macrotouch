@@ -13,18 +13,45 @@ It runs on Windows, macOS and Linux. The remote is a web page, so any device wit
 
 ## Install
 
-Download MacroTouch from the [latest release](https://github.com/KadenK/macrotouch/releases/latest):
+On **macOS** and **Linux**, run this in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/KadenK/macrotouch/master/install.sh | sh
+```
+
+It downloads the latest release from GitHub, compares its checksum and installs it. Run it again to update. You can read it first: [`install.sh`](install.sh).
+
+On **Windows**, [download MacroTouch](https://github.com/KadenK/macrotouch/releases/latest/download/MacroTouch-Setup.exe) and open the file. If Windows warns about it, choose **More info → Run anyway**.
+
+### Without the command
+
+The files for macOS and Linux are on the [latest release](https://github.com/KadenK/macrotouch/releases/latest):
 
 | | |
 |---|---|
-| Windows | `MacroTouch.Setup.<version>.exe` |
 | macOS | `MacroTouch-<version>-arm64.dmg` for Apple silicon, `MacroTouch-<version>.dmg` for Intel |
 | Linux | `.AppImage`, `.deb` or `.rpm`, for x86-64 |
 
-The packages aren't signed yet, so Windows and macOS warn when you first open the app. On Windows choose **More info → Run anyway**. On macOS try to open it once, then allow it under **System Settings → Privacy & Security**.
+**On macOS**, the first time you open an app downloaded this way, macOS blocks it:
 
-Some actions need something from the system:
+1. Open the `.dmg` and drag MacroTouch to Applications.
+2. Open MacroTouch. macOS says that Apple could not verify it. Choose **Done**, not **Move to Trash**.
+3. Go to **System Settings → Privacy & Security**, scroll down to the message about MacroTouch and choose **Open Anyway**.
+4. Confirm it with your password. macOS remembers this until you download a new version.
 
+### Why does macOS warn about malware?
+
+Not because it found any. The message says that Apple *could not verify* that MacroTouch is free of malware, and it says the same about every app that Apple hasn't checked.
+
+Apple uses the notice for any apps whose developers have not paid for the [Developer Program](https://developer.apple.com/programs/), which costs $99 every year. As MacroTouch is free and open source, we have chosen to not pay the fee. We are open to accepting donations specifically to pay for that program.
+
+The curl install command doesn't get the warning because macOS only does this for files that a browser or a similar app has marked as downloaded, and `curl` doesn't mark them.
+
+### Permissions and programs
+
+MacroTouch needs a few things from the system:
+
+- **Windows** asks whether networks may access MacroTouch. Choose **Allow**, or your phone can't connect.
 - **macOS** asks to let MacroTouch control the computer (Accessibility) before it can press keys.
 - **Linux** uses programs from your distribution: `xdotool` (X11) or `ydotool` (Wayland) for keys and `playerctl` for the current track. An action that lacks one says so in the editor.
 

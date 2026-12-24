@@ -29,6 +29,17 @@ for (const file of [exe, entry, ...['LICENSE', 'THIRD_PARTY_NOTICES.md'].map((na
   }
 }
 
+// With a broken signature, macOS calls a downloaded app damaged and offers no way to open it.
+if (process.platform === 'darwin') {
+  const bundle = path.resolve(path.dirname(exe), '..', '..')
+  const { status, stderr } = spawnSync('codesign', ['--verify', '--deep', '--strict', bundle], { encoding: 'utf8' })
+  if (status !== 0) {
+    console.error(`FAILED: signature is valid: ${stderr}`)
+    process.exit(1)
+  }
+  console.log('ok: signature is valid')
+}
+
 const dataDir = mkdtempSync(path.join(os.tmpdir(), 'macrotouch-smoke-'))
 let output = ''
 let exited
