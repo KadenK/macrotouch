@@ -1,6 +1,6 @@
 {
   "name": "@macrotouch/plugin-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Types and helpers for writing MacroTouch plugins",
   "license": "GPL-3.0-or-later",
   "homepage": "https://github.com/KadenK/macrotouch/blob/master/docs/plugins.md",
