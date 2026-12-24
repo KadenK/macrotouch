@@ -64,8 +64,8 @@ stop = () => {
   power.stop()
   monitor.stop()
   link.close()
-  stopRuns()
-  // The master ends this process after 2 seconds, so a plugin that takes longer is not waited for.
+  const runsEnded = stopRuns()
+  // The master ends this process after 2 seconds, so whatever takes longer is not waited for.
   setTimeout(() => process.exit(0), 1500)
-  void host.dispose().finally(() => process.exit(0))
+  void Promise.allSettled([host.dispose(), runsEnded]).then(() => process.exit(0))
 }

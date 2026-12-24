@@ -61,6 +61,12 @@ export function createContext(manifest: PluginManifest, dataRoot: string): Plugi
   }
 }
 
+/** The `taskkill`s that haven't finished. */
+const killers = new Set<Promise<void>>()
+
+/** Resolves once the commands of ended runs are gone. Windows would end a `taskkill` along with this process. */
+export const commandsEnded = async (): Promise<void> => void (await Promise.all(killers))
+
 /** Give one run its own child processes, and a way to run the steps in its settings. */
 export function createRunContext(
   ctx: PluginContext,
@@ -74,7 +80,15 @@ export function createRunContext(
           stdio: 'ignore',
           windowsHide: true,
         })
-        killer.on('error', () => child.kill('SIGKILL'))
+        const done = new Promise<void>((resolve) => {
+          killer.once('error', () => {
+            child.kill('SIGKILL')
+            resolve()
+          })
+          killer.once('exit', () => resolve())
+        })
+        killers.add(done)
+        void done.then(() => killers.delete(done))
         return
       }
       if (child.pid && process.platform !== 'win32') {

@@ -6,30 +6,13 @@ import {
   type PluginContext,
   type PluginOS,
 } from '../../../plugin-sdk/index'
+import { isMacPlaying, tellMacPlayer, type MacPlayerCommand } from '../utils/macPlayer'
 
 const options = ['PlayPause', 'NextTrack', 'PreviousTrack', 'VolumeUp', 'VolumeDown', 'Mute', 'Volume']
 
 /** An AppleScript as a shell command. No line may have a single quote in it. */
 function osascript(...lines: string[]): string {
   return ['osascript', ...lines.map((line) => `-e '${line}'`)].join(' ')
-}
-
-/** Asks the player that is open, Music before Spotify. */
-function askMacPlayer(what: string, otherwise: string): string {
-  return osascript(
-    'if application "Music" is running then',
-    `tell application "Music" ${what}`,
-    'else if application "Spotify" is running then',
-    `tell application "Spotify" ${what}`,
-    'else',
-    otherwise,
-    'end if',
-  )
-}
-
-/** Tells the open player to do something, or presses a media key when there is none. */
-function tellMacPlayer(what: string, keyCode: number): string {
-  return askMacPlayer(what, `tell application "System Events" to key code ${keyCode}`)
 }
 
 /** Run each command in turn until one succeeds. Resolves with its stdout, or `null` if all failed. */
@@ -101,9 +84,7 @@ async function readPlaying(_parameters: Parameters, ctx: PluginContext): Promise
     return out === null ? null : out.trim() === 'Playing'
   }
   if (platform === 'darwin') {
-    // The same players PlayPause controls, in the same order.
-    const out = await firstOutput([askMacPlayer('to return (player state as string)', 'return "stopped"')], ctx)
-    return out === null ? null : out.trim() === 'playing'
+    return isMacPlaying(ctx).catch(() => null)
   }
   return null
 }
@@ -143,10 +124,7 @@ const LINUX_COMMANDS: Record<Control, string[]> = {
   ],
 }
 
-const MAC_COMMANDS: Record<Control, string> = {
-  playpause: tellMacPlayer('to playpause', 100),
-  nexttrack: tellMacPlayer('to next track', 101),
-  previoustrack: tellMacPlayer('to previous track', 98),
+const MAC_VOLUME: Record<Exclude<Control, MacPlayerCommand>, string> = {
   volumeup: osascript(
     'set newVolume to output volume of (get volume settings) + 5',
     'if newVolume > 100 then set newVolume to 100',
@@ -197,7 +175,10 @@ const run = (platform: PluginOS) => async (parameters: Parameters, ctx: PluginCo
   if (control === 'volume') return setVolume(parameters?.value, ctx, platform)
   if (!isControl(control)) throw new Error(`Unsupported media control: ${chosen}`)
   if (platform === 'win32') return pressWindowsKeys(ctx, [control, 1])
-  await runFirst(platform === 'linux' ? LINUX_COMMANDS[control] : [MAC_COMMANDS[control]], ctx, chosen)
+  if (platform === 'linux') return runFirst(LINUX_COMMANDS[control], ctx, chosen)
+  if (control === 'playpause' || control === 'nexttrack' || control === 'previoustrack')
+    return tellMacPlayer(control, ctx)
+  await runFirst([MAC_VOLUME[control]], ctx, chosen)
 }
 
 const action = defineAction({

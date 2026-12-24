@@ -2,14 +2,12 @@ import { mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineAction, type MediaInfo, type Parameters, type PluginContext } from '../../../plugin-sdk/index'
+import { readMacTrack, SEP } from '../utils/macPlayer'
 
 /**
  * Shows the current track. It only shows: whoever taps the title by mistake doesn't want the music to stop, and
  * there are media controls for that.
  */
-
-/** Separates the fields a player gives. No title has this character in it. */
-const SEP = '\x1f'
 
 /**
  * Local art bigger than this is left out rather than inlined: the action server
@@ -17,79 +15,23 @@ const SEP = '\x1f'
  */
 const MAX_ART_BYTES = 1024 * 1024
 
-/**
- * Asks Music, then Spotify, as the media controls do. Prints the state, title, artist, album and cover with SEP in
- * between, or nothing. Spotify gives the cover's web address. Music gives the picture itself, which the script
- * saves as `{ART}`, a file in the plugin's data folder.
- *
- * An app that is still starting, or that MacroTouch may not control, never answers. AppleScript would wait a
- * minute for it, and with a reading each second those scripts would pile up. Hence the timeout.
- */
-const DARWIN_SCRIPT = [
-  'on joined(fields)',
-  "set AppleScript's text item delimiters to (ASCII character 31)",
-  'set out to fields as text',
-  'set AppleScript\'s text item delimiters to ""',
-  'return out',
-  'end joined',
-  'with timeout of 2 seconds',
-  'if application "Music" is running then',
-  'tell application "Music"',
-  'if player state is not stopped then',
-  'set t to current track',
-  'set art to ""',
-  'try',
-  'set artData to raw data of artwork 1 of t',
-  'set f to open for access (POSIX file "{ART}") with write permission',
-  'set eof f to 0',
-  'write artData to f',
-  'close access f',
-  'set art to "{ART}"',
-  'end try',
-  'return my joined({player state as text, name of t, artist of t, album of t, art})',
-  'end if',
-  'end tell',
-  'end if',
-  'if application "Spotify" is running then',
-  'tell application "Spotify"',
-  'if player state is not stopped then',
-  'set t to current track',
-  'return my joined({player state as text, name of t, artist of t, album of t, artwork url of t})',
-  'end if',
-  'end tell',
-  'end if',
-  'end timeout',
-  'return ""',
-]
-
-let warnedUnsupported = false
-
 async function readNowPlaying(_parameters: Parameters, ctx: PluginContext): Promise<MediaInfo | null> {
   let out: string
   try {
     if (ctx.platform === 'darwin') {
       // The host does not create the data folder.
       await mkdir(ctx.dataDir, { recursive: true })
-      const artFile = path.join(ctx.dataDir, 'music-artwork')
-      const script = DARWIN_SCRIPT.map((line) => line.replaceAll('{ART}', () => artFile.replace(/[\\"]/g, '\\$&')))
-      out = await ctx.spawn(
-        'osascript',
-        script.flatMap((line) => ['-e', line]),
-      )
+      out = await readMacTrack(ctx, path.join(ctx.dataDir, 'music-artwork'))
     } else if (ctx.platform === 'linux') {
       // playerctl exits non-zero with no player, which reads the same as
       // nothing to report; a missing playerctl is caught by `requires`.
       const format = ['{{status}}', '{{title}}', '{{artist}}', '{{album}}', '{{mpris:artUrl}}'].join(SEP)
       out = await ctx.spawn('/usr/bin/playerctl', ['metadata', '--format', format])
     } else {
-      if (!warnedUnsupported) {
-        warnedUnsupported = true
-        ctx.log.warn(`Unsupported platform: ${ctx.platform}`)
-      }
       return null
     }
   } catch {
-    // No player, or the script was refused automation access.
+    // No player, or a system that doesn't say what it plays.
     return null
   }
   return parse(out)
@@ -112,7 +54,7 @@ let cachedArt: { file: string; mtimeMs: number; url: string | undefined } | unde
 
 /**
  * Art a remote can load. `https:` URLs pass through. A local file (Firefox and
- * Chromium hand out `file:///tmp/...`; Music's art is written to one) is
+ * Chromium hand out `file:///tmp/...`; on macOS the art is written to one) is
  * inlined as a `data:` URL, since a phone cannot reach this machine's files.
  */
 async function artworkUrl(art: string): Promise<string | undefined> {
@@ -142,8 +84,8 @@ async function artworkUrl(art: string): Promise<string | undefined> {
 }
 
 /**
- * The image type, read from the bytes (browser art caches and Music's file have
- * no extension). Anything else is not inlined: the path comes from the player,
+ * The image type, read from the bytes (browser art caches and the file on macOS
+ * have no extension). Anything else is not inlined: the path comes from the player,
  * and its contents go to every paired remote.
  */
 function imageType(bytes: Buffer): string | undefined {
@@ -159,6 +101,7 @@ const action = defineAction({
   label: 'Now Playing',
   description: 'Show the track that is playing: cover art, title and artist.',
   icon: 'ic:baseline-music-note',
+  platforms: ['linux', 'darwin'],
   states: [{ kind: 'media', get: readNowPlaying }],
   execute(): void {},
 })

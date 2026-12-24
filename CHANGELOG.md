@@ -6,6 +6,7 @@ What changed for people who use MacroTouch or write plugins. The SDK has [its ow
 
 ### Added
 
+- One command installs or updates MacroTouch on macOS and Linux. It is in the [README](README.md#install).
 - Plugins without server code: a package can be nothing but faces or power behaviors.
 - `ctx.signal`, which tells a plugin's action that its 30 seconds are up.
 - `macrotouch-plugin check` and `pack`, from the plugin SDK. They replace `scripts/pack-plugin.mjs`.
@@ -39,7 +40,10 @@ What changed for people who use MacroTouch or write plugins. The SDK has [its ow
 ### Fixed
 
 - Key Combo pressed the wrong key, or none, for many keys: F-keys, Home, End, Page Up and Down and the numpad on macOS, those and most punctuation with `xdotool`, and Page Up and Down, the numpad, `~`, `%` and brackets on Windows. The Windows, Command or Super key also works alone.
+- On macOS, a downloaded MacroTouch was reported as damaged and couldn't be opened. It can now be allowed under Privacy & Security.
+- On macOS, the track controls and Now Playing work with whatever is playing, in any app or web page. They only knew Music and Spotify, and most failed without Spotify installed.
 - On Windows, setting the volume to 0 left it at 4%.
+- Now Playing was offered on Windows, where it can't read the track. It now says that it isn't available there.
 - A remote could load a custom image from a screen it isn't allowed to show.
 - A computer could be added under the id of another, and get its macros.
 - Plugin secrets changed while another computer was offline never reached it.
