@@ -2,7 +2,7 @@ import type { ProtocolError } from '../../packages/shared/protocol'
 import type { ActionContext } from '../../packages/plugin-sdk/index'
 import type { PluginHost } from './plugin-host'
 import { redactSecrets } from './redact'
-import { createRunContext } from './plugin-context'
+import { commandsEnded, createRunContext } from './plugin-context'
 import { errorText } from '../../packages/shared/errors'
 import { withTimeout } from './timeout'
 
@@ -21,10 +21,14 @@ function jsonValue(value: unknown): { value?: unknown } {
 const running = new Set<AbortController>()
 let quitting: Error | undefined
 
-/** Ends every run and the commands it started, as running out of time does. No other starts after this. */
-export function stopRuns(): void {
+/**
+ * Ends every run and the commands it started, as running out of time does, and resolves once they have ended. No other
+ * starts after this.
+ */
+export function stopRuns(): Promise<void> {
   quitting = new Error('MacroTouch is quitting')
   for (const controller of running) controller.abort(quitting)
+  return commandsEnded()
 }
 
 export async function run(
