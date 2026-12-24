@@ -51,8 +51,9 @@ const standardBehaviors: PowerBehavior[] = [
         key: 'url',
         label: 'Address',
         type: ActionType.String,
-        default: 'http://127.0.0.1:4330/',
-        hint: 'Gets a POST with {"state": "active" | "screen-off" | "asleep" | "offline"}',
+        // Not 127.0.0.1, which some WebKit versions block from an HTTPS page.
+        default: 'http://localhost:4330/',
+        hint: 'Gets ?state= with active, screen-off, asleep or offline',
       },
     ],
     component: BroadcastOnSystem,

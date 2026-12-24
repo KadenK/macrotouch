@@ -7,7 +7,8 @@ The usual flow is simple: connect a device over LAN, create one or more screens,
 ## Highlights
 
 - Build multi-screen macro layouts.
-- Pair a phone or tablet over LAN with a URL or QR code.
+- Pair a phone or tablet over LAN with a URL or QR code, over HTTPS.
+- Export everything to one file, and restore it.
 - Tune default screen size, colors, and swipe navigation.
 - Run a fullscreen, touch-friendly runtime.
 - Persist state through the websocket sync layer.
@@ -37,7 +38,26 @@ If you want the desktop shell during development, run the Electron dev workflow 
 pnpm dev:electron
 ```
 
-The web apps run on the Nuxt dev port `4321`. The master server is a separate process: its websocket is on `4322` and its HTTP API on `4323` in dev. In production the master serves the built web apps itself on `4321`.
+The master server is on `4321` and its websocket on `4322`, as in the packaged app. In dev it passes the pages on from Nuxt's own dev server, which only this computer can reach, on `4323`.
+
+## Secure Connections
+
+Phones, tablets and other computers connect over HTTPS. Each install makes its own certificate authority (`tls.json` in the data folder), so there is nothing to set up, but browsers don't know it:
+
+- The first time, a device that opens the `http://` address or scans the QR code gets a page that explains the browser's warning, or how to install the certificate to be rid of it. Until it is installed, a browser may ask again from time to time.
+- An iPhone or iPad needs the certificate installed: Safari refuses websockets to a certificate that was only accepted.
+- The authority can only vouch for private addresses and `.local` names, never for websites.
+- **Settings → Connection → Allow unencrypted connections** lets devices that can't do either use plain HTTP.
+
+Port `4321` answers both HTTP and HTTPS, with the websocket at `/ws` for HTTPS pages, and `4322` both `ws` and `wss`. Unless the setting above is on, other devices get nothing over plain HTTP but the page that leads to HTTPS, and no websocket. This computer itself may always use it, as the desktop app does. Behind a reverse proxy that adds its own certificate, forward `4321` with websocket upgrades and set `X-Forwarded-Proto`.
+
+The command from **Devices → Action servers** connects over `wss` and checks the master against `--fingerprint`.
+
+## Backups
+
+**Settings → Backup** exports one JSON file with the screens, macros, settings, installed plugins and custom images. Plugin secrets, paired devices and the certificate are left out.
+
+Restoring replaces the screens, macros and settings, and installs the backup's plugins; other installed plugins stay. What was there before is kept in `backups` in the data folder, for the last five restores.
 
 ## Scripts
 
@@ -101,3 +121,5 @@ Copyright (C) 2026 The MacroTouch contributors
 MacroTouch is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE) for the full text.
 
 Custom macro images use `sharp`, a native module whose binaries are per-platform optional packages (`@img/sharp-*`) that pnpm installs only for the machine running `pnpm install`. Cross-building Windows from Linux (`pnpm dist:wine`) needs the Windows ones first: add `supportedArchitectures: { os: [current, win32], cpu: [current, x64] }` to `pnpm-workspace.yaml` and run `pnpm install --force`. Remove it and reinstall afterwards to restore the host's own binaries. Packaging for the machine you are on needs nothing extra.
+
+The Linux packages leave the native `sharp` out and use its WebAssembly build (`@img/sharp-wasm32`, keep it at `sharp`'s version): Electron on Linux loads the system's GLib, which [crashes the native one](https://sharp.pixelplumbing.com/install#electron-and-linux). An unpackaged `electron .` with the built server (`pnpm electron:preview`) still has the native one, so custom images crash it there.

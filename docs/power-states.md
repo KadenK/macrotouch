@@ -35,30 +35,30 @@ else kiosk.screenOff()
 await fetch(`http://192.168.1.50/power/${state}`, { mode: 'no-cors' })
 ```
 
+The remote's page is loaded over HTTPS. Chromium still allows requests to `http:` addresses on your own network, like the one above, but WebKit (Safari, cog) blocks them.
+
 Plugins can add more, see [Power behaviors](plugin-system.md#power-behaviors).
 
 A phone or tablet whose display has turned off also pauses the page, so it can't turn itself back on. For a remote that should wake with the computer, use **Blank screen** alone, or a helper.
 
 ## Turning a kiosk's display off
 
-A web page can't control the display or raise a system event, but it can send a request to a small program on the same device. **Broadcast on system** sends `POST http://127.0.0.1:4330/` with `{"state": "asleep"}` (or `active`, `screen-off`, `offline`) each time a state begins. If nothing answers, it tries 6 more times over about a minute, then waits for the next state.
+A web page can't control the display, but it can tell a small program on the same device. **Broadcast on system** requests `http://localhost:4330/?state=asleep` (or `active`, `screen-off`, `offline`) once, each time a state begins. Start the helper before the browser, or it misses the first one.
 
-This helper for a Raspberry Pi needs only Python. Change `screen` to suit the device: `wlr-randr` is for wlroots desktops such as labwc, and `wlr-randr` alone lists the output names.
+This helper for a Raspberry Pi needs only Python. Change the command to suit the device: `wlr-randr` is for wlroots desktops such as labwc, and `wlr-randr` alone lists the output names.
 
 ```python
 #!/usr/bin/env python3
-import json, subprocess
+import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
-
-def screen(on):
-    subprocess.run(['wlr-randr', '--output', 'HDMI-A-1', '--on' if on else '--off'])
+from urllib.parse import parse_qs, urlparse
 
 class Handler(BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+    def do_GET(self):
+        state = parse_qs(urlparse(self.path).query)['state'][0]
+        subprocess.run(['wlr-randr', '--output', 'HDMI-A-1', '--on' if state == 'active' else '--off'])
         self.send_response(204)
         self.end_headers()
-        screen(json.loads(body)['state'] == 'active')
 
 HTTPServer(('127.0.0.1', 4330), Handler).serve_forever()
 ```
@@ -67,11 +67,18 @@ On a touch panel with its own backlight, such as the Raspberry Pi Touch Display,
 
 Start it in the same desktop session as the browser. Any program on the device, and any page open in its browser, can send it requests, so let it do no more than this.
 
-Open the remote by the master's LAN address. Chromium and WPE WebKit (cog) let such a page reach the device it runs on. Chromium asks for permission first if the page comes from a public address.
+The page sends this as an image request, the only kind WebKit lets an HTTPS page make to an `http:` address. Keep `localhost` in the address, since WebKit can block `127.0.0.1` and other devices. The answer is ignored. Open the remote by the master's LAN address, as Chromium asks for permission first if the page comes from a public one.
+
+cog has no way to accept a certificate by hand, so install the master's on the device, then restart cog. On Debian and Raspberry Pi OS:
+
+```sh
+curl -s http://<master>:4321/api/certificate/macrotouch.crt | openssl x509 | sudo tee /usr/local/share/ca-certificates/macrotouch.crt
+sudo update-ca-certificates
+```
 
 ## Writing your own client
 
-A client connects to the master's websocket as a `remote`, and gets the states without asking:
+A client connects to the master's websocket as a `remote`, at `wss://<master>:4321/ws` or port `4322`, and gets the states without asking. The certificate is the master's own: trust the authority at `/api/certificate/macrotouch.crt`.
 
 - `snapshot.powerStates` on connecting, then `power-states` whenever one changes: `{ "type": "power-states", "states": { "<node id>": "asleep" } }`. It always holds every action server the master knows about. One that is missing hasn't been heard from since the master started, so keep to its last known state.
 - `snapshot.device.settings.boundNodeId`, then `device-update` when it changes: the computer the user chose for this remote.

@@ -11,15 +11,6 @@ export default defineNuxtConfig({
     output: { dir: '.out/output' },
     // Nitro's dev key-value mount defaults to .data/kv at the root. Nothing here uses it.
     devStorage: { data: { driver: 'fs', base: './.out/data/kv' } },
-    // In dev Nuxt serves the pages, so the master's HTTP routes are proxied to
-    // keep every request same-origin and the device cookie attached.
-    devProxy: Object.fromEntries(
-      ['/api', '/macro-images', '/plugins'].map((prefix) => [
-        prefix,
-        // No changeOrigin: the master checks Origin against Host, so Host must stay the page's.
-        { target: `http://localhost:${process.env.MASTER_HTTP_PORT || 4323}${prefix}` },
-      ]),
-    ),
   },
 
   devtools: { enabled: false },
@@ -67,10 +58,10 @@ export default defineNuxtConfig({
     },
   },
 
-  // Dev server for UI work only; the master server is a separate process.
+  // For UI work only, and behind the master server, which other devices connect to.
   devServer: {
-    host: '0.0.0.0',
-    port: 4321,
+    host: '127.0.0.1',
+    port: 4323,
   },
 
   icon: {

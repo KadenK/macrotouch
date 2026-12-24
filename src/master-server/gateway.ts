@@ -8,6 +8,9 @@ import type {
   StepsResult,
 } from '../../packages/shared/protocol'
 import { PluginRegistry } from './plugin-registry'
+import { createBackups } from './backup'
+import { createSharedPort, isEncrypted, isLoopback, type UpgradeHandler } from './shared-port'
+import type { TlsIdentity } from './tls-identity'
 import type { Macro } from '../../packages/shared/types'
 import { MULTI_STEP_ACTION, macroStateSource } from '../../packages/shared/types/steps'
 import { PROTOCOL_VERSION } from '../../packages/shared/protocol'
@@ -72,6 +75,8 @@ const COMMAND_TYPES = new Set<StateCommand['type']>([
 ])
 
 export type GatewayOptions = {
+  /** The certificate for wss. */
+  identity: TlsIdentity
   /** Shared with the HTTP server and the control socket, so all three see one pairing state. */
   pairing: PairingService
   devices: DeviceStore
@@ -105,15 +110,23 @@ export function startGateway(port: number, options: GatewayOptions) {
   const router = new ActionRouter(nodes)
   const steps = new StepRunner(router, (macroId) => actionState.progressChanged(macroId))
 
-  const wss = new WebSocketServer({ port })
+  const wss = new WebSocketServer({ noServer: true })
+  const allowHttp = () => store.getState().settings?.allowHttp === true
+  const handleUpgrade: UpgradeHandler = (req, socket, head) => {
+    if (isEncrypted(req) || isLoopback(req) || allowHttp())
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
+    else socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+  }
 
-  wss.on('error', (err: { code?: string }) => {
+  const server = createSharedPort(options.identity, (_req, res) => void res.writeHead(426).end(), handleUpgrade)
+  server.on('error', (err: { code?: string }) => {
     if (err.code === 'EADDRINUSE') {
       console.warn(`[WebSocket] port ${port} already in use, skipping websocket server startup`)
       return
     }
     throw err
   })
+  server.listen(port)
 
   const clients = new Map<WebSocketConnection, Client>()
   let isShuttingDown = false
@@ -384,6 +397,7 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
     }
     try {
+      server.stop()
       wss.close()
     } catch {
       // Ignore shutdown errors.
@@ -610,7 +624,9 @@ export function startGateway(port: number, options: GatewayOptions) {
           return
         }
         try {
-          const plugin = plugins.install(msg.files, store.getState().plugins)
+          const { id } = plugins.check(msg.files)
+          const existing = store.getState().plugins
+          const plugin = plugins.install(msg.files, existing && Object.hasOwn(existing, id) ? existing[id] : undefined)
           const patch = store.upsertPlugin(plugin)
           stateFile.save(store.getState())
           broadcast(patch)
@@ -772,5 +788,25 @@ export function startGateway(port: number, options: GatewayOptions) {
 
   console.log(`WebSocket server started on port ${port}`)
 
-  return { store, stateFile, nodes, broadcast, shutdown }
+  const backups = createBackups({
+    dataRoot: stateFile.dataRoot,
+    getState: () => store.getState(),
+    replaceState: (state) => {
+      store.replace(state)
+      stateFile.save(state)
+      scheduleImageSweep()
+      syncAll()
+      steps.prune((macroId) => !!state.macros[macroId])
+      for (const client of clients.values()) {
+        if (client.role !== 'editor' && client.role !== 'remote') continue
+        if (client.viewedScreenId && !state.screens[client.viewedScreenId]) client.viewedScreenId = null
+        snapshot(client)
+      }
+      actionState.recompute()
+    },
+    plugins,
+    images,
+  })
+
+  return { store, stateFile, nodes, broadcast, shutdown, handleUpgrade, allowHttp, backups }
 }

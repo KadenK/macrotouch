@@ -4,6 +4,8 @@ import { MacroImages } from './macro-images'
 import { PairingService } from './pairing'
 import { DeviceStore } from './devices'
 import { PluginRegistry } from './plugin-registry'
+import { BackupError } from './backup'
+import { TlsIdentity } from './tls-identity'
 
 const dataRoot = process.env.MACROTOUCH_DATA_DIR!
 const images = new MacroImages(dataRoot, Number(process.env.IMAGE_GC_GRACE_MS ?? 0))
@@ -23,4 +25,11 @@ startHttpServer(Number(process.env.MACROTOUCH_HTTP_PORT), process.env.MACROTOUCH
   pairing: new PairingService(devices, dataRoot),
   plugins: new PluginRegistry(dataRoot),
   images,
+  identity: new TlsIdentity(dataRoot),
+  allowHttp: () => false,
+  backups: {
+    create: () => Promise.reject(new BackupError('Not in this fixture')),
+    restore: () => Promise.reject(new BackupError('Not in this fixture')),
+  },
+  onUpgrade: (_req, socket) => socket.destroy(),
 })

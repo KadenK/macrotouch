@@ -6,7 +6,7 @@ import { optimize, type CustomPlugin, type PluginConfig } from 'svgo'
 import { IMAGE_LIMITS, IconSource, isImageSpan } from '../../packages/shared/types/macro'
 import type { IconImage, MacroSpan } from '../../packages/shared/types/macro'
 import type { MacroState } from '../../packages/shared/types'
-import { BAKED_FILE_RE, IMAGE_ID_RE } from './image-ids'
+import { BAKED_EXTS, BAKED_FILE_RE, IMAGE_ID_RE, ORIGINAL_FILE_RE } from './image-ids'
 
 /**
  * Custom macro images: the master stores what was uploaded, and bakes the
@@ -19,7 +19,8 @@ import { BAKED_FILE_RE, IMAGE_ID_RE } from './image-ids'
  * and ships its binaries as optional per-platform packages (`@img/sharp-*`),
  * which pnpm installs only for the machine running `pnpm install`. A cross build
  * (`pnpm dist:wine` on Linux) therefore needs the Windows ones added first:
- * `pnpm install --force` with `supportedArchitectures` set (see the README). `svgo` is pure JS and bundled.
+ * `pnpm install --force` with `supportedArchitectures` set (see the README). The Linux
+ * packages use the WebAssembly build instead, as the native one crashes in Electron there. `svgo` is pure JS and bundled.
  */
 
 export class ImageError extends Error {
@@ -169,6 +170,11 @@ function viewBoxOf(tag: string): [number, number, number, number] | undefined {
   return w && h ? [0, 0, w, h] : undefined
 }
 
+function refuseScripts(svg: string) {
+  if (/<\s*(script|foreignObject|iframe|embed|object)\b|\son[a-z]+\s*=|javascript:/i.test(svg))
+    throw new ImageError(400, 'SVG contains scripting that could not be removed')
+}
+
 /** Cleans an SVG and makes sure it carries a viewBox. Throws ImageError if it cannot be a safe image. */
 function sanitizeSvg(bytes: Buffer): {
   svg: string
@@ -199,8 +205,7 @@ function sanitizeSvg(bytes: Buffer): {
   const tag = rootTag(svg)
   if (!tag || svg.slice(0, tag.index).trim() !== '') throw new ImageError(400, 'Not an SVG image')
   // Belt and braces: svgo ran above, but this is the check that matters for what gets served.
-  if (/<\s*(script|foreignObject|iframe|embed|object)\b|\son[a-z]+\s*=|javascript:/i.test(svg))
-    throw new ImageError(400, 'SVG contains scripting that could not be removed')
+  refuseScripts(svg)
 
   const box = viewBoxOf(tag[0])
   if (!box) throw new ImageError(400, 'SVG has no viewBox or width and height')
@@ -443,6 +448,41 @@ export class MacroImages {
     return path.join(this.bakedDir, `${id}-${rev}.${ext}`)
   }
 
+  /** The files of the images in use, by path under `macro-images`, in base64. For a backup. */
+  async read(ids: Set<string>, bakes: Set<string>): Promise<Record<string, string>> {
+    const files: Record<string, string> = {}
+    const add = async (folder: string, file: string) => {
+      files[`${folder}/${path.basename(file)}`] = await fs.promises.readFile(file, 'base64')
+    }
+    for (const id of ids) {
+      const original = this.findOriginal(id)
+      if (original) await add('originals', original.file)
+    }
+    for (const bake of bakes) {
+      const file = BAKED_EXTS.map((ext) => path.join(this.bakedDir, `${bake}.${ext}`)).find((name) =>
+        fs.existsSync(name),
+      )
+      if (file) await add('baked', file)
+    }
+    return files
+  }
+
+  /** Checks one of those files. It was cleaned when it was uploaded, but a backup can have been edited. */
+  check(name: string, data: Buffer): { file: string; data: Buffer } {
+    const [folder, base = '', ...rest] = name.split('/')
+    const [, ext] = (folder === 'baked' ? /\.([a-z]+)$/ : ORIGINAL_FILE_RE).exec(base)?.slice(-2) ?? []
+    const known = folder === 'baked' ? BAKED_FILE_RE.test(base) : folder === 'originals' && ORIGINAL_FILE_RE.test(base)
+    if (!known || rest.length) throw new ImageError(400, 'Unknown file name')
+    if (data.length > IMAGE_LIMITS.maxBytes) throw new ImageError(413, 'Image is too large')
+    if (detectFormat(data) !== ext) throw new ImageError(415, 'The file is not the kind of image its name says')
+    if (ext === 'svg') refuseScripts(data.toString('utf8'))
+    return { file: path.join(folder === 'baked' ? this.bakedDir : this.originalsDir, base), data }
+  }
+
+  async write({ file, data }: { file: string; data: Buffer }): Promise<void> {
+    await this.writeAtomic(file, data)
+  }
+
   private async writeAtomic(file: string, data: Buffer) {
     const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`
     await fs.promises.writeFile(tmp, data)
@@ -478,7 +518,7 @@ export class MacroImages {
       }
     }
     await sweep(this.originalsDir, (name) => {
-      const m = /^([0-9a-f-]{36})\.(png|jpg|webp|gif|svg)$/.exec(name)
+      const m = ORIGINAL_FILE_RE.exec(name)
       return !!m && referencedIds.has(m[1]!)
     })
     await sweep(this.bakedDir, (name) => {

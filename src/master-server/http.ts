@@ -1,6 +1,5 @@
 import fs from 'fs'
-import http from 'http'
-import os from 'os'
+import type http from 'http'
 import path from 'path'
 import type { PluginRegistry } from './plugin-registry'
 import { ImageError, bakedContentType, originalContentType, type MacroImages } from './macro-images'
@@ -8,7 +7,13 @@ import { BAKED_FILE_RE, IMAGE_ID_RE } from './image-ids'
 import { IMAGE_LIMITS } from '../../packages/shared/types/macro'
 import { isSafePluginPath } from '../../packages/shared/types/plugin'
 import type { PairingService } from './pairing'
-import { DeviceStore, cookieSecret, deviceInfo, validOrigin } from './devices'
+import type { DeviceStore } from './devices'
+import { cookieSecret, deviceCookies, deviceInfo, validOrigin } from './devices'
+import { listAddresses } from './addresses'
+import { BackupError, MAX_BACKUP_BYTES, type Backups } from './backup'
+import { createDevUi } from './dev-ui'
+import { createSharedPort, isEncrypted, isLoopback, type UpgradeHandler } from './shared-port'
+import type { TlsIdentity } from './tls-identity'
 
 /**
  * Serves the built web apps and this computer's IP addresses.
@@ -19,6 +24,11 @@ import { DeviceStore, cookieSecret, deviceInfo, validOrigin } from './devices'
  * device record behind it, never by the request's address: `/editor/*` needs an
  * editor, `/remote` a remote or editor, and `/` sends a paired device to its
  * page. Built assets and plugin code stay open.
+ *
+ * The port answers HTTP and HTTPS. Unless the user allows otherwise, another
+ * device on plain HTTP gets only `/connect`, the page that moves it to HTTPS, so
+ * nothing private crosses the network unencrypted. This computer itself may use
+ * plain HTTP, as the desktop app does.
  */
 
 const MIME: Record<string, string> = {
@@ -33,29 +43,6 @@ const MIME: Record<string, string> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.map': 'application/json',
-}
-
-type Address = { name: string; ip: string }
-
-const ETHERNET = ['ethernet', 'eth', 'enp', 'ens', 'eno']
-const WIFI = ['wlan', 'wifi', 'wi-fi', 'wireless', 'wlp']
-
-/** Non-internal IPv4 addresses, Ethernet first, then Wi-Fi, then the rest. */
-export function listAddresses(): Address[] {
-  const addresses: Address[] = []
-  for (const [name, netInterface] of Object.entries(os.networkInterfaces())) {
-    for (const config of netInterface || []) {
-      if (config.family === 'IPv4' && !config.internal) addresses.push({ name, ip: config.address })
-    }
-  }
-
-  const priority = (name: string): number => {
-    const lower = name.toLowerCase()
-    if (ETHERNET.some((keyword) => lower.includes(keyword))) return 0
-    if (WIFI.some((keyword) => lower.includes(keyword))) return 1
-    return 2
-  }
-  return addresses.sort((a, b) => priority(a.name) - priority(b.name))
 }
 
 const IMAGE_CORS = {}
@@ -117,9 +104,25 @@ export function startHttpServer(
     pairing,
     plugins,
     images,
-  }: { devices: DeviceStore; pairing: PairingService; plugins: PluginRegistry; images: MacroImages },
+    identity,
+    allowHttp,
+    backups,
+    onUpgrade,
+  }: {
+    devices: DeviceStore
+    pairing: PairingService
+    plugins: PluginRegistry
+    images: MacroImages
+    identity: TlsIdentity
+    /** Whether other devices may use the app without encryption. */
+    allowHttp: () => boolean
+    backups: Backups
+    /** Takes the websockets opened on `/ws`: a browser that accepted this port's certificate may not accept another's. */
+    onUpgrade: UpgradeHandler
+  },
 ) {
   const root = path.resolve(staticDir)
+  const devUi = process.env.MACROTOUCH_DEV_UI ? createDevUi(process.env.MACROTOUCH_DEV_UI) : undefined
 
   const sendFile = (res: http.ServerResponse, filePath: string, headOnly: boolean) => {
     const ext = path.extname(filePath).toLowerCase()
@@ -243,14 +246,41 @@ export function startHttpServer(
     }
   }
 
-  const server = http.createServer((req, res) => {
+  const handleBackupRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    try {
+      if (req.method === 'GET') {
+        const backup = await backups.create()
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Length': backup.length,
+          'Cache-Control': 'no-store',
+        })
+        res.end(backup)
+        return
+      }
+      const body = await readBody(req, res, MAX_BACKUP_BYTES)
+      if (body) sendJson(res, 200, await backups.restore(body))
+    } catch (error) {
+      if (res.headersSent) return
+      if (error instanceof BackupError) sendJson(res, 400, { error: error.message })
+      else {
+        console.error('[Backup] request failed:', error)
+        sendJson(res, 500, { error: 'The backup failed on the computer running MacroTouch' })
+      }
+    }
+  }
+
+  const handle: http.RequestListener = (req, res) => {
     const { pathname } = new URL(req.url ?? '/', 'http://localhost')
     const secret = cookieSecret(req.headers.cookie)
     const device = devices.authenticate(secret)
     const isEditor = () => device?.role === 'editor'
     const isBrowser = () => device?.role === 'editor' || device?.role === 'remote'
+    const secure = isEncrypted(req)
     const cookie = (value: string) =>
-      `mt_device=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=34560000${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`
+      deviceCookies(value, { secure, dropPlain: secure && !allowHttp() && !isLoopback(req) })
+    /** This device has to move to HTTPS before it gets anything of the user's. */
+    const mustEncrypt = !secure && !isLoopback(req) && !allowHttp()
     const redirect = (target: string) => {
       res.writeHead(302, { Location: target })
       res.end()
@@ -258,6 +288,17 @@ export function startHttpServer(
 
     if (pathname === '/api/health' && req.method === 'GET') {
       sendJson(res, 200, { ok: true })
+      return
+    }
+    // Public, and needed before a device can trust anything else from here.
+    if (pathname === '/api/certificate/macrotouch.crt' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const certificate = identity.authority
+      res.writeHead(200, { 'Content-Type': 'application/x-x509-ca-cert', 'Content-Length': certificate.length })
+      res.end(req.method === 'HEAD' ? undefined : certificate)
+      return
+    }
+    if (mustEncrypt && (pathname.startsWith('/api/') || pathname.startsWith('/macro-images/'))) {
+      sendJson(res, 403, { error: 'https-required' })
       return
     }
     if (pathname === '/api/session' && req.method === 'GET') {
@@ -296,6 +337,17 @@ export function startHttpServer(
     if (pathname === '/api/ip' && req.method === 'GET') {
       if (!isEditor()) sendJson(res, 401, { error: 'not-paired' })
       else sendJson(res, 200, listAddresses())
+      return
+    }
+    if (pathname === '/api/connection' && req.method === 'GET') {
+      if (!isEditor()) sendJson(res, 401, { error: 'not-paired' })
+      else sendJson(res, 200, { fingerprint: identity.fingerprint })
+      return
+    }
+    if (pathname === '/api/backup' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!validOrigin(req.headers.origin, req.headers.host)) sendJson(res, 403, { error: 'bad-origin' })
+      else if (!isEditor()) sendJson(res, 401, { error: 'not-paired' })
+      else void handleBackupRequest(req, res)
       return
     }
     if (pathname.startsWith('/api/macro-image') || pathname.startsWith('/macro-images/')) {
@@ -346,9 +398,13 @@ export function startHttpServer(
     }
 
     const ext = path.extname(pathname).toLowerCase()
-    const page = !ext || ext === '.html'
+    const page = (!ext || ext === '.html') && !(devUi && pathname.startsWith('/_'))
     if (page) {
-      if (device && secret) res.setHeader('Set-Cookie', cookie(secret))
+      if (mustEncrypt && pathname !== '/connect') {
+        redirect(`/connect?to=${encodeURIComponent(req.url ?? '/')}`)
+        return
+      }
+      if (device && secret && !mustEncrypt) res.setHeader('Set-Cookie', cookie(secret))
       if (pathname === '/' && isEditor()) {
         redirect('/editor')
         return
@@ -368,6 +424,7 @@ export function startHttpServer(
       if (
         pathname !== '/' &&
         pathname !== '/pair' &&
+        pathname !== '/connect' &&
         pathname !== '/remote' &&
         pathname !== '/editor' &&
         !pathname.startsWith('/editor/')
@@ -375,6 +432,11 @@ export function startHttpServer(
         redirect('/')
         return
       }
+    }
+
+    if (devUi) {
+      devUi.request(req, res)
+      return
     }
 
     let decoded: string
@@ -405,10 +467,15 @@ export function startHttpServer(
       }
       res.writeHead(404).end()
     })
-  })
+  }
 
+  const server = createSharedPort(identity, handle, (req, socket, head) => {
+    if (new URL(req.url ?? '/', 'http://localhost').pathname === '/ws') onUpgrade(req, socket, head)
+    else if (devUi) devUi.upgrade(req, socket, head)
+    else socket.destroy()
+  })
   server.listen(port, '0.0.0.0', () => {
-    console.log(`HTTP server started on port ${port}, serving ${root}`)
+    console.log(`HTTP and HTTPS server started on port ${port}, serving ${process.env.MACROTOUCH_DEV_UI || root}`)
   })
 
   return server

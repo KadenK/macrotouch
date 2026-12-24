@@ -4,6 +4,7 @@
 // Usage: node scripts/smoke-test-package.mjs <path to the packaged executable>
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -54,9 +55,77 @@ async function responds(route) {
   }
 }
 
+/** The certificate is the install's own, so only that it is served matters here. */
+const respondsSecurely = () =>
+  new Promise((resolve) => {
+    const options = {
+      host: '127.0.0.1',
+      port: HTTP_PORT,
+      path: '/api/health',
+      rejectUnauthorized: false,
+      timeout: 2000,
+    }
+    const request = https.get(options, (response) => {
+      response.resume()
+      resolve(response.statusCode === 200)
+    })
+    request.on('timeout', () => request.destroy())
+    request.on('error', () => resolve(false))
+  })
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+/** Uses the setup code to pair as the editor, and returns the cookie. */
+async function pair() {
+  const code = /setup code: (\S+)/.exec(output)?.[1]
+  if (!code) return
+  const ticket = await new Promise((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${WS_PORT}`)
+    const done = (value) => {
+      clearTimeout(timer)
+      socket.close()
+      resolve(value)
+    }
+    const timer = setTimeout(done, 2000)
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'claim', code }))
+    socket.onerror = () => done()
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data)
+      if (message.type === 'claimed') done(message.ticket)
+    }
+  })
+  if (!ticket) return
+  const response = await fetch(`${BASE_URL}/api/pair/complete`, {
+    method: 'POST',
+    headers: { origin: BASE_URL, 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket }),
+  })
+  return response.headers.get('set-cookie')?.split(';')[0]
+}
+
+/** Runs the image library, which can load and still crash the server when used. */
+let cookie
+async function acceptsImage() {
+  try {
+    cookie ??= await pair()
+    if (!cookie) return false
+    const response = await fetch(`${BASE_URL}/api/macro-image`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'image/png' },
+      body: Buffer.from(PNG, 'base64'),
+      signal: AbortSignal.timeout(5000),
+    })
+    return response.status === 200
+  } catch {
+    return false
+  }
+}
+
 const checks = {
   'server responds': () => responds('/api/health'),
   'web app is served': () => responds('/'),
+  'server responds over HTTPS': respondsSecurely,
+  'custom image is accepted': acceptsImage,
   // Written once the master has enrolled it.
   'action server connects': () => existsSync(path.join(dataDir, 'action-server.json')),
 }

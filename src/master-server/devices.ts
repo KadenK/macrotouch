@@ -124,12 +124,23 @@ export function deviceInfo(record: DeviceRecord, online = false): DeviceInfo {
   const { secretHash: _secretHash, ...info } = record
   return { ...info, online }
 }
+/** Holds a device's secret on plain HTTP: the desktop app on this computer, or a device allowed to skip encryption. */
+const PLAIN_COOKIE = 'mt_device'
+/** Holds it on HTTPS. A second name, since a browser won't let plain HTTP replace a `Secure` cookie. */
+const SECURE_COOKIE = '__Host-mt_device'
+
 export function cookieSecret(cookie?: string) {
-  return cookie
-    ?.split(';')
-    .map((v) => v.trim())
-    .find((v) => v.startsWith('mt_device='))
-    ?.slice(10)
+  const cookies = new Map(cookie?.split(';').map((pair) => pair.trim().split(/=(.*)/s) as [string, string]))
+  return cookies.get(SECURE_COOKIE) || cookies.get(PLAIN_COOKIE)
+}
+/** `Set-Cookie` values that keep `secret`. With `dropPlain`, a copy left from before HTTPS stops being sent in the clear. */
+export function deviceCookies(secret: string, { secure, dropPlain }: { secure: boolean; dropPlain: boolean }) {
+  const common = 'Path=/; HttpOnly; SameSite=Lax'
+  if (!secure) return [`${PLAIN_COOKIE}=${secret}; ${common}; Max-Age=34560000`]
+  return [
+    `${SECURE_COOKIE}=${secret}; ${common}; Max-Age=34560000; Secure`,
+    ...(dropPlain ? [`${PLAIN_COOKIE}=; ${common}; Max-Age=0`] : []),
+  ]
 }
 export function validOrigin(origin: string | undefined, host: string | undefined) {
   if (!origin) return true

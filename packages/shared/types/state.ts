@@ -18,6 +18,8 @@ export interface MacroSettings {
   showEditorLabels: boolean
   /** Show macro names under the buttons on the remote. */
   showRemoteLabels: boolean
+  /** Let other devices use the app without encryption, for those that can't open the HTTPS page. */
+  allowHttp: boolean
 }
 
 export function createDefaultSettings(): MacroSettings {
@@ -32,6 +34,7 @@ export function createDefaultSettings(): MacroSettings {
     attemptFullscreen: true,
     showEditorLabels: false,
     showRemoteLabels: false,
+    allowHttp: false,
   }
 }
 

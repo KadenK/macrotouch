@@ -59,9 +59,14 @@ export class PluginRegistry {
     return { manifest, sha256 }
   }
 
-  install(files: PluginFiles, existing?: Record<string, InstalledPlugin>): InstalledPlugin {
+  /** What a package says it is. Throws when it can't be installed. */
+  check(files: PluginFiles): { id: string } {
+    return this.validate(files).manifest
+  }
+
+  /** Stores a package. `previous` is the state to carry over: what it replaces, or what a backup recorded. */
+  install(files: PluginFiles, previous?: Pick<InstalledPlugin, 'settings' | 'enabled'>): InstalledPlugin {
     const { manifest, sha256 } = this.validate(files)
-    const previous = existing && Object.hasOwn(existing, manifest.id) ? existing[manifest.id] : undefined
     const secretKeys = new Set(manifest.settings?.filter((field) => field.secret).map((field) => field.key))
     const settings = Object.fromEntries(
       Object.entries(previous?.settings ?? {}).filter(([key]) => !secretKeys.has(key)),

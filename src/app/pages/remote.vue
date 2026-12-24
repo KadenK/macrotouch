@@ -459,9 +459,7 @@ watch(
 watch(currentScreenId, (id) => store.setViewedScreen(id || null), { immediate: true })
 
 watch(screenList, (list) => {
-  if (!currentScreenId.value && list.length) {
-    currentScreenId.value = initialScreenId()
-  }
+  if (!list.some((screen) => screen.id === currentScreenId.value)) currentScreenId.value = initialScreenId()
 })
 </script>
 

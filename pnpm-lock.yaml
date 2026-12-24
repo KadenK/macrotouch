@@ -166,6 +166,9 @@ importers:
 
   .:
     dependencies:
+      '@img/sharp-wasm32':
+        specifier: ^0.35.6
+        version: 0.35.6
       node-notifier:
         specifier: ^12.1.0
         version: 12.1.0
@@ -5810,7 +5813,6 @@ snapshots:
   '@emnapi/runtime@1.11.3':
     dependencies:
       tslib: 2.9.1
-    optional: true
 
   '@emnapi/runtime@2.0.0-beta.2':
     dependencies:
@@ -6141,7 +6143,6 @@ snapshots:
   '@img/sharp-wasm32@0.35.6':
     dependencies:
       '@emnapi/runtime': 1.11.3
-    optional: true
 
   '@img/sharp-webcontainers-wasm32@0.35.6':
     dependencies:

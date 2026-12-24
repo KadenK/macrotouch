@@ -1,5 +1,5 @@
 import { getCurrentInstance, onBeforeUnmount, reactive, readonly } from 'vue'
-import { masterSocketUrl } from '~/composables/useWebSocket'
+import { leaveIfCertificateRefused, masterSocketUrl } from '~/composables/useWebSocket'
 import type { ClientToMasterMessage, MasterToClientMessage, ProtocolErrorCode } from '~~/packages/shared/protocol'
 import type { PairableRole } from '~~/packages/shared/types/device'
 
@@ -75,7 +75,9 @@ export const usePairingSocket = () => {
     if (socket) return
     const ws = new WebSocket(masterSocketUrl())
     socket = ws
+    let opened = false
     ws.onopen = () => {
+      opened = true
       for (const message of queued.splice(0)) ws.send(JSON.stringify(message))
     }
     ws.onmessage = (event: MessageEvent) => {
@@ -88,6 +90,7 @@ export const usePairingSocket = () => {
     }
     ws.onclose = () => {
       socket = null
+      if (!opened) void leaveIfCertificateRefused()
       // Closed with the request still open: the master went away or timed out.
       if (state.phase === 'sending' || state.phase === 'pending' || state.phase === 'choices') {
         fail('pair-failed', 'The connection to the computer was lost.')

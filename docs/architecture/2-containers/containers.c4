@@ -61,6 +61,11 @@ model {
       technology 'JSON and image files in the data folder'
     }
 
+    certificates = datastore 'Certificates' {
+      description 'This install\'s certificate authority and server certificate, with their keys'
+      technology 'file, mode 0600'
+    }
+
     actionSecret = datastore 'Action Server Secret' {
       description 'The secret that proves this action server to the master'
       technology 'file, mode 0600'

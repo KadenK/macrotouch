@@ -11,12 +11,13 @@ import { DeviceStore } from './devices'
 import { PairingService } from './pairing'
 import { startControlSocket } from './control-socket'
 import { runCli } from './cli'
+import { TlsIdentity } from './tls-identity'
 
 /**
  * The master server process.
  *
  * Runs on its own, or is started by the desktop app when none is running.
- * `MACROTOUCH_STATIC_DIR` points at the generated web apps. `index.mjs cli …`
+ * `MACROTOUCH_STATIC_DIR` points at the generated web apps, `MACROTOUCH_DEV_UI` at a running Nuxt dev server instead. `index.mjs cli …`
  * runs the management CLI against an already running master instead.
  */
 
@@ -33,11 +34,23 @@ if (process.argv[2] === 'cli') {
   const pairing = new PairingService(devices, dataRoot)
   const plugins = new PluginRegistry(dataRoot)
   const images = new MacroImages(dataRoot)
+  const identity = new TlsIdentity(dataRoot)
+  console.log(`Certificate fingerprint (SHA-256): ${identity.fingerprint}`)
   const launcher = createActionServerLauncher({
     masterUrl: `ws://${DEFAULT_MASTER.host}:${wsPort}`,
     mintEnrollmentToken: (label) => pairing.mintEnrollmentToken(label),
   })
-  const http = startHttpServer(httpPort, staticDir, { devices, pairing, plugins, images })
+  const gateway = startGateway(wsPort, { devices, pairing, plugins, images, identity, onQuit: () => void stop() })
+  const http = startHttpServer(httpPort, staticDir, {
+    devices,
+    pairing,
+    plugins,
+    images,
+    identity,
+    allowHttp: gateway.allowHttp,
+    backups: gateway.backups,
+    onUpgrade: gateway.handleUpgrade,
+  })
   http.on('error', (err: NodeJS.ErrnoException) => {
     console.error(`[HTTP] cannot listen on port ${httpPort}:`, err.message)
     process.exit(1)
@@ -48,13 +61,11 @@ if (process.argv[2] === 'cli') {
     if (stopping) return
     stopping = true
     gateway.shutdown()
-    http.close()
-    http.closeAllConnections()
+    http.stop()
     control.close()
     await launcher.stop()
     process.exit(0)
   }
-  const gateway = startGateway(wsPort, { devices, pairing, plugins, images, onQuit: () => void stop() })
   launcher.start()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)

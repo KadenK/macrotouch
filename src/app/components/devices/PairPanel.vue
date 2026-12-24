@@ -4,6 +4,10 @@
       Open one of these addresses on the device, or scan its QR code, and choose how it should pair. Devices can only
       ask to pair while this panel is open.
     </p>
+    <p class="intro">
+      The connection is encrypted with this computer's own certificate, so a browser warns about it the first time. The
+      device shows how to continue, or how to install the certificate, which an iPhone or iPad needs.
+    </p>
 
     <div class="card mode-card" :class="{ 'is-on': pairingMode.on }">
       <div>

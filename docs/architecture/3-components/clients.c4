@@ -36,6 +36,11 @@ model {
       technology 'components/devices/PairPanel.vue'
     }
 
+    backup = ui 'BackupSettings' {
+      description 'Section of the settings page that exports everything to a file and restores one'
+      technology 'components/settings/BackupSettings.vue'
+    }
+
     pluginsPage = ui 'PluginsPage' {
       description 'Page for installing, enabling, configuring, and re-checking plugins, showing where each one can run'
       technology 'pages/plugins.vue'
@@ -97,6 +102,11 @@ model {
       technology 'pages/index.vue'
     }
 
+    connect = ui 'ConnectPage' {
+      description 'Page that moves a device from HTTP to HTTPS: goes straight on when the certificate is accepted, else explains the warning or how to install it'
+      technology 'pages/connect.vue'
+    }
+
     faces = module 'MacroFaces' {
       description 'Finds the face that draws a macro and the face settings it depends on: a standard face, or one a plugin provides'
       technology 'composables/useMacroFace.ts'
@@ -140,6 +150,12 @@ model {
   }
   macrotouch.editor.pair -[message]-> macrotouch.master.http 'GET /api/ip' {
     technology 'HTTP'
+  }
+  macrotouch.editor.backup -[message]-> macrotouch.master.http 'GET and POST /api/backup' {
+    technology 'HTTP'
+  }
+  macrotouch.remote.connect -[message]-> macrotouch.master.http 'GET certificate, opens a test websocket' {
+    technology 'HTTP, WebSocket'
   }
   macrotouch.editor.macroImages -[message]-> macrotouch.master.http 'POST /api/macro-image, POST bake, GET originals' {
     technology 'HTTP'

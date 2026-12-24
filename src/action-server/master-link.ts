@@ -1,6 +1,8 @@
 import { redactSecrets } from './redact'
 import os from 'node:os'
 import path from 'node:path'
+import type { TLSSocket } from 'node:tls'
+import { X509Certificate } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import WebSocket from 'ws'
 import { getPlatform } from '../../packages/shared/platform'
@@ -41,7 +43,12 @@ function getNodeId(): string {
 export const nodeId = getNodeId()
 
 const credentialFile = path.join(resolveDataRoot(), 'action-server.json')
-type Credential = { deviceId: string; secret: string }
+type Credential = {
+  deviceId: string
+  secret: string
+  /** The certificate authority of the master it enrolled with, when that was given. */
+  fingerprint?: string
+}
 
 function readCredential(): Credential | undefined {
   try {
@@ -55,7 +62,11 @@ function readCredential(): Credential | undefined {
       typeof value.secret === 'string' &&
       value.secret
     )
-      return { deviceId: value.deviceId, secret: value.secret }
+      return {
+        deviceId: value.deviceId,
+        secret: value.secret,
+        ...('fingerprint' in value && typeof value.fingerprint === 'string' ? { fingerprint: value.fingerprint } : {}),
+      }
   } catch {
     // A missing or unreadable credential requires enrollment.
   }
@@ -75,6 +86,24 @@ function saveCredential(credential: Credential) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
   }
+}
+
+const flag = (name: string) => {
+  const index = process.argv.indexOf(name)
+  return index >= 0 ? process.argv[index + 1] : undefined
+}
+
+const bareFingerprint = (value: string) => value.replace(/[^0-9a-f]/gi, '').toLowerCase()
+
+/** Whether the master at the other end holds a certificate signed by the authority with this fingerprint. */
+function isPinnedMaster(socket: TLSSocket, fingerprint: string): boolean {
+  const peer = socket.getPeerCertificate(true)
+  if (!peer?.raw || !peer.issuerCertificate?.raw) return false
+  const authority = new X509Certificate(peer.issuerCertificate.raw)
+  return (
+    bareFingerprint(authority.fingerprint256) === bareFingerprint(fingerprint) &&
+    new X509Certificate(peer.raw).verify(authority.publicKey)
+  )
 }
 
 export type MasterLinkHandlers = {
@@ -115,8 +144,8 @@ export function connectToMaster(
   let retryDelay = FIRST_RETRY_MS
   let retryTimer: NodeJS.Timeout | undefined
   let credential = readCredential()
-  const enrollIndex = process.argv.indexOf('--enroll')
-  const token = (enrollIndex >= 0 ? process.argv[enrollIndex + 1] : undefined) || process.env.MACROTOUCH_ENROLL_TOKEN
+  const token = flag('--enroll') || process.env.MACROTOUCH_ENROLL_TOKEN
+  const fingerprint = flag('--fingerprint') || credential?.fingerprint
   let enrolling = false
 
   const resendHello = () => {
@@ -169,7 +198,7 @@ export function connectToMaster(
     if (message.type === 'enrolled' && enrolling) {
       const enrolled = message as { deviceId?: unknown; secret?: unknown }
       if (typeof enrolled.deviceId !== 'string' || typeof enrolled.secret !== 'string' || !enrolled.secret) return
-      credential = { deviceId: enrolled.deviceId, secret: enrolled.secret }
+      credential = { deviceId: enrolled.deviceId, secret: enrolled.secret, ...(fingerprint ? { fingerprint } : {}) }
       saveCredential(credential)
       enrolling = false
       resendHello()
@@ -271,8 +300,19 @@ export function connectToMaster(
   }
 
   const connect = () => {
-    const current = new WebSocket(url, { maxPayload: 64 * 1024 * 1024 })
+    // The master signs its own certificate, so it is checked against the fingerprint instead of public authorities.
+    const pinned = url.startsWith('wss:') ? fingerprint : undefined
+    const current = new WebSocket(url, {
+      maxPayload: 64 * 1024 * 1024,
+      ...(pinned ? { rejectUnauthorized: false } : {}),
+    })
     socket = current
+    // Before `open`, so nothing has been sent yet.
+    current.on('upgrade', (response) => {
+      if (!pinned || isPinnedMaster(response.socket as TLSSocket, pinned)) return
+      console.error(`The master at ${url} does not have the certificate this action server was enrolled with`)
+      current.terminate()
+    })
     let oversized = false
     // The master pings; when that stops, it or the network is gone.
     let silence: NodeJS.Timeout | undefined

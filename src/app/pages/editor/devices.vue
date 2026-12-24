@@ -80,7 +80,8 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { useCertificateFingerprint } from '~/composables/useCertificate'
 import { useDevicesStore } from '~/stores/devices'
 import { useMacroStore } from '~/stores/macro'
 import DeviceCard from '~/components/devices/DeviceCard.vue'
@@ -152,9 +153,17 @@ function onTabKey(event: KeyboardEvent) {
 
 // --- Action server enrollment ---
 const wsPort = useRuntimeConfig().public.websocketPort
+const fingerprint = useCertificateFingerprint()
+/** Where the other computer finds the master. The desktop app itself uses a loopback address, which wouldn't lead there. */
+const masterHost = ref(location.hostname)
+onMounted(async () => {
+  if (!/^(localhost|127\.)/.test(masterHost.value)) return
+  const [address] = await $fetch<{ ip: string }[]>('/api/ip').catch(() => [])
+  if (address) masterHost.value = address.ip
+})
 const enrollCommand = computed(() =>
-  devices.enrollment
-    ? `MACROTOUCH_MASTER_URL=ws://${location.hostname}:${wsPort} node .out/action/index.mjs --enroll ${devices.enrollment.token}`
+  devices.enrollment && fingerprint.value
+    ? `MACROTOUCH_MASTER_URL=wss://${masterHost.value}:${wsPort} node .out/action/index.mjs --enroll ${devices.enrollment.token} --fingerprint ${fingerprint.value.replaceAll(':', '')}`
     : '',
 )
 

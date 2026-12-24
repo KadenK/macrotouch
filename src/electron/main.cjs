@@ -210,7 +210,7 @@ async function stopMaster() {
       })
       socket.on('open', () => {
         // Keep this version in sync with packages/shared/protocol/version.ts.
-        socket.send(JSON.stringify({ type: 'hello', protocolVersion: 3, role: 'editor' }))
+        socket.send(JSON.stringify({ type: 'hello', protocolVersion: 4, role: 'editor' }))
         socket.send(JSON.stringify({ type: 'quit' }))
       })
       socket.on('error', () => {})
@@ -223,10 +223,7 @@ async function stopMaster() {
   })
 }
 
-function appUrl(route) {
-  const base = isDevelopmentMode() ? process.env.NUXT_DEV_URL || 'http://127.0.0.1:4321' : MASTER_URL
-  return `${base}${route}`
-}
+const appUrl = (route) => `${MASTER_URL}${route}`
 
 async function deviceCookie() {
   const cookies = await session.defaultSession.cookies.get({ url: appUrl('/'), name: 'mt_device' })

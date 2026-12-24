@@ -55,7 +55,7 @@ const hasValidImages = (v: Record<string, unknown>): boolean =>
       Object.values(v.stateAppearance).every((a) => !isObj(a) || a.icon === undefined || isImageIcon(a.icon))))
 
 /** A macro/screen is checked for the fields the store actually dereferences. */
-const isMacro = (v: unknown): boolean =>
+export const isMacro = (v: unknown): boolean =>
   isObj(v) &&
   isStr(v.id) &&
   (v.nodeId === undefined || isStr(v.nodeId)) &&
@@ -63,7 +63,7 @@ const isMacro = (v: unknown): boolean =>
   (v.face === undefined || isStr(v.face)) &&
   (v.faceSettings === undefined || isObj(v.faceSettings)) &&
   hasValidImages(v)
-const isScreen = (v: unknown): boolean =>
+export const isScreen = (v: unknown): boolean =>
   isObj(v) &&
   isStr(v.id) &&
   isObj(v.size) &&

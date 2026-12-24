@@ -16,8 +16,8 @@
   "main": "src/electron/main.cjs",
   "packageManager": "pnpm@12.6.0",
   "scripts": {
-    "dev": "concurrently -k -n ui,master \"cross-env MASTER_HTTP_PORT=4323 nuxt dev\" \"cross-env MACROTOUCH_HTTP_PORT=4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server --include packages/plugins src/master-server/index.ts\"",
-    "dev:electron": "concurrently -k -n ui,master,electron \"cross-env MASTER_HTTP_PORT=4323 nuxt dev\" \"cross-env MACROTOUCH_HTTP_PORT=4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server --include packages/plugins src/master-server/index.ts\" \"wait-on http://localhost:4321 && cross-env NODE_ENV=development MACROTOUCH_HTTP_PORT=4323 electron .\"",
+    "dev": "concurrently -k -n ui,master \"nuxt dev\" \"cross-env MACROTOUCH_DEV_UI=http://127.0.0.1:4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server --include packages/plugins src/master-server/index.ts\"",
+    "dev:electron": "concurrently -k -n ui,master,electron \"nuxt dev\" \"cross-env MACROTOUCH_DEV_UI=http://127.0.0.1:4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server --include packages/plugins src/master-server/index.ts\" \"wait-on http://localhost:4321 && cross-env NODE_ENV=development electron .\"",
     "build": "pnpm generate && pnpm build:master && pnpm build:action",
     "generate": "nuxt generate && node scripts/rm-dist-link.mjs",
     "preview": "pnpm start:master",
@@ -35,6 +35,7 @@
     "typecheck:protocol": "tsc -p tsconfig.protocol.json"
   },
   "dependencies": {
+    "@img/sharp-wasm32": "^0.35.6",
     "node-notifier": "^12.1.0",
     "sharp": "^0.35.5",
     "svgo": "^4.1.0",
@@ -94,6 +95,11 @@
       ".out/output/public/**/*"
     ],
     "linux": {
+      "files": [
+        "package.json",
+        "!**/node_modules/@img/sharp-linux*/**",
+        "!**/node_modules/@img/sharp-libvips-linux*/**"
+      ],
       "target": [
         "AppImage",
         "deb",
@@ -106,11 +112,21 @@
       ]
     },
     "mac": {
+      "files": [
+        "package.json",
+        "!**/node_modules/@img/sharp-wasm32/**",
+        "!**/node_modules/@emnapi/runtime/**"
+      ],
       "target": [
         "dmg"
       ]
     },
     "win": {
+      "files": [
+        "package.json",
+        "!**/node_modules/@img/sharp-wasm32/**",
+        "!**/node_modules/@emnapi/runtime/**"
+      ],
       "target": [
         "nsis"
       ]

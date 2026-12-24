@@ -180,9 +180,8 @@ onMounted(() => {
 })
 
 watch(screenList, (screens) => {
-  if (!currentScreenId.value && screens.length) {
-    currentScreenId.value = screens[0].id
-  }
+  // Also when it went without being deleted here: another editor did, or a backup was restored.
+  if (!screens.some((screen) => screen.id === currentScreenId.value)) onScreenDeleted()
 })
 
 function createNewScreen() {

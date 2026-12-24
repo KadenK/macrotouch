@@ -49,10 +49,16 @@ export const roleForPath = (pathname: string): 'remote' | 'editor' | null => {
   return null
 }
 
-/** The master's websocket: the page's own host, on the websocket port. The device cookie rides along. */
+/**
+ * The master's websocket: the page's own host. The device cookie rides along.
+ *
+ * On HTTPS it is on the page's own port too, since a browser may tie the
+ * certificate the user accepted to that port.
+ */
 export const masterSocketUrl = (): string => {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const { masterHost, websocketPort } = useRuntimeConfig().public
+  if (protocol === 'wss:' && !masterHost) return `wss://${window.location.host}/ws`
   const host = masterHost || window.location.hostname
   return `${protocol}//${host}:${websocketPort || WEBSOCKET_PORT}`
 }
@@ -81,6 +87,23 @@ const FATAL_CODES = new Set<ProtocolErrorCode>([
   'wrong-role',
 ])
 
+/**
+ * Call when a websocket closed without ever opening. Some browsers, Safari on
+ * iPhone among them, load a page whose certificate the user accepted but refuse
+ * websockets to it. When the page is reachable and only the socket is not, this
+ * goes to the page that explains how to install the certificate.
+ */
+export const leaveIfCertificateRefused = async () => {
+  if (window.location.protocol !== 'https:') return
+  const reachable = await fetch('/api/health', { cache: 'no-store' }).then(
+    (response) => response.ok,
+    () => false,
+  )
+  if (!reachable) return
+  const { pathname, search } = window.location
+  window.location.replace(`/connect?to=${encodeURIComponent(pathname + search)}`)
+}
+
 const FIRST_RETRY_MS = 500
 /** Short, so a remote is back soon after the computer it follows wakes. */
 const MAX_RETRY_MS = 5000
@@ -99,6 +122,8 @@ const createWebSocket = () => {
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let retryDelay = FIRST_RETRY_MS
   let stopped = false
+  /** Failed attempts since the page loaded, until one succeeds. */
+  let refusals: number | null = 0
   /** Runs out when the master has gone without closing the connection, as when its computer sleeps. */
   let silenceTimer: ReturnType<typeof setTimeout> | null = null
   let heardAt = Date.now()
@@ -146,6 +171,8 @@ const createWebSocket = () => {
       isConnected.value = false
       ws.value = null
       handlers.close?.()
+      // Twice, so a master that is just starting isn't taken for a refusal.
+      if (refusals !== null && ++refusals >= 2) void leaveIfCertificateRefused()
       if (fatalError.value) status.value = 'offline'
       else if (stopped) status.value = 'offline'
       else scheduleRetry()
@@ -168,6 +195,7 @@ const createWebSocket = () => {
 
     socket.onopen = () => {
       heard()
+      refusals = null
       isConnected.value = true
       status.value = 'open'
       retryDelay = FIRST_RETRY_MS

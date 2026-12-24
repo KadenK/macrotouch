@@ -42,6 +42,8 @@
       </template>
 
       <PluginsSettings v-else-if="section === 'plugins'" />
+      <ConnectionSettings v-else-if="section === 'connection'" />
+      <BackupSettings v-else-if="section === 'backup'" />
 
       <!-- Remote -->
       <template v-else-if="section === 'remote'">
@@ -101,6 +103,8 @@ import type { MacroSettings } from '~~/packages/shared/types'
 import ColorInput from '~/components/input/colorInput.vue'
 import SidebarContent from '~/components/layout/SidebarContent.vue'
 import GridSizeInput from '~/components/screen/GridSizeInput.vue'
+import BackupSettings from '~/components/settings/BackupSettings.vue'
+import ConnectionSettings from '~/components/settings/ConnectionSettings.vue'
 import SettingRow from '~/components/settings/SettingRow.vue'
 import SettingsGroup from '~/components/settings/SettingsGroup.vue'
 import PluginsSettings from '~/components/settings/plugins/PluginsSettings.vue'
@@ -116,6 +120,8 @@ const sections = [
   { id: 'remote', label: 'Remote' },
   { id: 'defaults', label: 'Defaults' },
   { id: 'plugins', label: 'Plugins' },
+  { id: 'connection', label: 'Connection' },
+  { id: 'backup', label: 'Backup' },
 ] as const
 
 const section = ref<(typeof sections)[number]['id']>('editor')

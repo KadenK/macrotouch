@@ -220,6 +220,7 @@ export const useMacroStore = defineStore('Macro', () => {
         attemptFullscreen: state.settings.attemptFullscreen ?? DEFAULT_SETTINGS.attemptFullscreen,
         showEditorLabels: state.settings.showEditorLabels ?? DEFAULT_SETTINGS.showEditorLabels,
         showRemoteLabels: state.settings.showRemoteLabels ?? DEFAULT_SETTINGS.showRemoteLabels,
+        allowHttp: state.settings.allowHttp ?? DEFAULT_SETTINGS.allowHttp,
       }
     }
 

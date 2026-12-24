@@ -30,7 +30,7 @@ export { isError as isProtocolError }
  * out-of-range placements. Matches the old client logic exactly:
  * columns are sliced, rows are padded but never truncated.
  */
-function normalizeScreen(screen: MacroScreen): MacroScreen {
+export function normalizeScreen(screen: MacroScreen): MacroScreen {
   const rows: ScreenRow[] = Array.isArray(screen.macroRows)
     ? screen.macroRows.map((row) => ({
         macrosIds: Array.isArray(row?.macrosIds)
@@ -55,6 +55,11 @@ export class StateStore {
 
   getState(): MacroState {
     return this.state
+  }
+
+  /** Swaps in a whole new state, from a backup. */
+  replace(state: MacroState): void {
+    this.state = state
   }
 
   applyCommand(cmd: StateCommand): StatePatch | ProtocolError {

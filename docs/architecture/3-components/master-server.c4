@@ -2,8 +2,18 @@
 model {
   extend macrotouch.master {
     http = service 'WebServer' {
-      description 'Serves web app pages and baked macro images to paired devices, serves original macro images to the editor only, sets the credential cookie when pairing completes, and gives out this computer\'s IP address'
+      description 'Serves web app pages and baked macro images to paired devices, serves original macro images to the editor only, sets the credential cookie when pairing completes, and gives out this computer\'s IP address and certificate; sends other devices on plain HTTP to the page that moves them to HTTPS'
       technology 'src/master-server/http.ts'
+    }
+
+    tls = service 'TlsIdentity' {
+      description 'Makes this install\'s certificate authority and server certificate, and replaces the server certificate when it is ending or this computer gets a new address'
+      technology 'src/master-server/tls-identity.ts'
+    }
+
+    backups = service 'Backups' {
+      description 'Packs screens, macros, settings, plugins, and images into one file, and restores such a file after checking all of it and keeping a copy of what it replaces'
+      technology 'src/master-server/backup.ts'
     }
 
     imageStore = service 'MacroImageStore' {
@@ -78,6 +88,13 @@ model {
 
     http -[call]-> devices 'authenticate(cookie)'
     http -[call]-> pairing 'complete(ticket)'
+    http -[call]-> tls 'credentials, authority'
+    gateway -[call]-> tls 'credentials'
+    http -[call]-> backups 'create(), restore(file)'
+    backups -[call]-> store 'getState(), replace(state)'
+    backups -[call]-> pluginRegistry 'get(id), install(package)'
+    backups -[call]-> imageStore 'read(ids), write(file)'
+    backups -[call]-> gateway 'send every client a new snapshot'
     gateway -[call]-> devices 'authenticate(cookie or secret), update(), revoke()'
     gateway -[call]-> pairing 'claim, request, decide, answer, enroll, resume'
     pairing -[event]-> gateway 'prompt, challenge, choices, mode'
@@ -112,13 +129,13 @@ model {
   }
 
   macrotouch.editor -[message]-> macrotouch.master.http 'GET pages, POST /api/pair/complete' {
-    technology 'HTTP'
+    technology 'HTTPS'
   }
   macrotouch.master.pluginRegistry -[call]-> macrotouch.plugins 'read/write' {
     technology 'fs'
   }
   macrotouch.remote -[message]-> macrotouch.master.http 'GET pages, POST /api/pair/complete' {
-    technology 'HTTP'
+    technology 'HTTPS'
   }
   macrotouch.master.launcher -> macrotouch.action 'starts with an enrollment token, restarts, stops' {
     technology 'child process'
@@ -127,6 +144,9 @@ model {
     technology 'fs'
   }
   macrotouch.master.deviceFile -[call]-> macrotouch.devicesFile 'read/write' {
+    technology 'fs'
+  }
+  macrotouch.master.tls -[call]-> macrotouch.certificates 'read/write' {
     technology 'fs'
   }
   macrotouch.master.imageStore -[call]-> macrotouch.macroImages 'read/write' {
