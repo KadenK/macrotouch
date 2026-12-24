@@ -14,9 +14,9 @@ const shared = { bundle: true, format: 'esm', target: 'node22' }
 await build({ ...shared, entryPoints: [`${source}/index.ts`], platform: 'neutral', outfile: `${dist}/index.js` })
 await build({ ...shared, entryPoints: [`${source}/cli.ts`], platform: 'node', outfile: `${dist}/cli.js` })
 
-const tsc = spawnSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', `${source}/tsconfig.build.json`], {
-  stdio: 'inherit',
-})
+// TypeScript 7. The `typescript` package is version 6, for Vue and ESLint, which can't use 7 yet.
+const tscPath = 'node_modules/@typescript/native/bin/tsc'
+const tsc = spawnSync(process.execPath, [tscPath, '-p', `${source}/tsconfig.build.json`], { stdio: 'inherit' })
 if (tsc.status !== 0) process.exit(tsc.status ?? 1)
 
 // The sources import each other without extensions, which `moduleResolution: "NodeNext"` doesn't resolve.
