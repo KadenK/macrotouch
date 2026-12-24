@@ -62,8 +62,6 @@ const DARWIN_SCRIPT = [
   'return ""',
 ]
 
-let warnedUnsupported = false
-
 async function readNowPlaying(_parameters: Parameters, ctx: PluginContext): Promise<MediaInfo | null> {
   let out: string
   try {
@@ -82,10 +80,6 @@ async function readNowPlaying(_parameters: Parameters, ctx: PluginContext): Prom
       const format = ['{{status}}', '{{title}}', '{{artist}}', '{{album}}', '{{mpris:artUrl}}'].join(SEP)
       out = await ctx.spawn('/usr/bin/playerctl', ['metadata', '--format', format])
     } else {
-      if (!warnedUnsupported) {
-        warnedUnsupported = true
-        ctx.log.warn(`Unsupported platform: ${ctx.platform}`)
-      }
       return null
     }
   } catch {
@@ -159,6 +153,7 @@ const action = defineAction({
   label: 'Now Playing',
   description: 'Show the track that is playing: cover art, title and artist.',
   icon: 'ic:baseline-music-note',
+  platforms: ['linux', 'darwin'],
   states: [{ kind: 'media', get: readNowPlaying }],
   execute(): void {},
 })

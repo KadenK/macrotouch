@@ -40,6 +40,7 @@ What changed for people who use MacroTouch or write plugins. The SDK has [its ow
 
 - Key Combo pressed the wrong key, or none, for many keys: F-keys, Home, End, Page Up and Down and the numpad on macOS, those and most punctuation with `xdotool`, and Page Up and Down, the numpad, `~`, `%` and brackets on Windows. The Windows, Command or Super key also works alone.
 - On Windows, setting the volume to 0 left it at 4%.
+- Now Playing was offered on Windows, where it can't read the track. It now says that it isn't available there.
 - A remote could load a custom image from a screen it isn't allowed to show.
 - A computer could be added under the id of another, and get its macros.
 - Plugin secrets changed while another computer was offline never reached it.
