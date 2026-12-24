@@ -17,8 +17,8 @@
     </div>
 
     <template v-if="!settings.swipeToChangeScreens && screenList.length > 1">
-      <button class="nav-arrow nav-arrow--left" @click.stop="cycleScreen(-1)">‹</button>
-      <button class="nav-arrow nav-arrow--right" @click.stop="cycleScreen(1)">›</button>
+      <button class="nav-arrow nav-arrow--left" aria-label="Previous screen" @click.stop="cycleScreen(-1)">‹</button>
+      <button class="nav-arrow nav-arrow--right" aria-label="Next screen" @click.stop="cycleScreen(1)">›</button>
     </template>
 
     <!-- Keeps the display awake where the Wake Lock API is missing. Only loaded while needed. -->
@@ -61,6 +61,7 @@ import { useDevicesStore } from '~/stores/devices'
 import Screen from '~/components/screen/screen.vue'
 import PowerBehaviors from '~/components/remote/PowerBehaviors.vue'
 import { wakeLockReleases } from '~/composables/usePowerBehaviors'
+import { isMobileDevice } from '~/utils/isMobileDevice'
 import { colorToHex } from '~~/packages/shared/types'
 
 definePageMeta({
@@ -71,13 +72,7 @@ const store = useMacroStore()
 const { settings } = storeToRefs(store)
 const { device } = storeToRefs(useDevicesStore())
 
-/**
- * The desktop MacroPad window opens this page with `?desktop=1`.
- *
- * Fullscreen is for a phone, where the browser chrome is wasted space. In a
- * window on the computer it would swallow the whole display and hide the
- * editor the user was working in, so that setting is ignored there.
- */
+/** The desktop app's MacroPad window, which stays a window: fullscreen would hide the editor next to it. */
 const route = useRoute()
 const inDesktopWindow = computed(() => route.query.desktop === '1')
 
@@ -108,6 +103,7 @@ const visualDelta = (dx: number, dy: number) => (rotated.value ? { x: dy, y: -dx
 let swipeStartX = 0
 let swipeStartY = 0
 let swipeStartTime = 0
+let onSlider = false
 const isSwiping = ref(false)
 
 const showToast = (message: string, duration = 3000) => {
@@ -147,6 +143,8 @@ const cycleScreen = (direction: 1 | -1) => {
 }
 
 const onSwipeStart = (event: TouchEvent | PointerEvent) => {
+  // Dragging a slider, a plugin's included, is not a swipe. Its element may be inside a shadow root.
+  onSlider = event.composedPath().some((el) => el instanceof Element && el.getAttribute('role') === 'slider')
   if (event instanceof TouchEvent) {
     if (!event.touches.length) return
     const touch = event.touches[0]
@@ -164,6 +162,8 @@ const onSwipeStart = (event: TouchEvent | PointerEvent) => {
 }
 
 const onSwipeMove = (event: TouchEvent | PointerEvent) => {
+  // A mouse also moves with no button down.
+  if (swipeStartTime === 0 || onSlider) return
   let moveX = 0
   let moveY = 0
 
@@ -186,7 +186,7 @@ const onSwipeMove = (event: TouchEvent | PointerEvent) => {
 }
 
 const onSwipeEnd = (event: TouchEvent | PointerEvent) => {
-  if (swipeStartTime === 0) return
+  if (swipeStartTime === 0 || onSlider) return
 
   let endX = 0
   let endY = 0
@@ -224,8 +224,17 @@ const onSwipeEnd = (event: TouchEvent | PointerEvent) => {
   }, 0)
 }
 
+/** Arrow keys change screens, unless something that has the focus uses them. */
+const onKeydown = (event: KeyboardEvent) => {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  if (screenList.value.length < 2 || event.composedPath().some((el) => el instanceof HTMLInputElement)) return
+  if (event.key === 'ArrowLeft') cycleScreen(-1)
+  else if (event.key === 'ArrowRight') cycleScreen(1)
+}
+
 const onCaptureClick = (event: MouseEvent) => {
-  if (isSwiping.value) {
+  // A click from the keyboard or a screen reader has no detail, and is never the end of a swipe.
+  if (isSwiping.value && event.detail > 0) {
     event.preventDefault()
     event.stopImmediatePropagation()
     isSwiping.value = false
@@ -233,11 +242,9 @@ const onCaptureClick = (event: MouseEvent) => {
 }
 
 const onFullscreenHintGesture = async () => {
-  const entered = await tryEnterFullscreen()
-  if (entered) {
-    toastMessage.value = ''
-    hideFullscreenHint()
-  }
+  if (await tryEnterFullscreen()) toastMessage.value = ''
+  // Refused too, or a browser that says it can and doesn't would never let a tap through to a macro.
+  hideFullscreenHint()
 }
 
 const tryEnterFullscreen = async () => {
@@ -269,6 +276,15 @@ const tryEnterFullscreen = async () => {
   return false
 }
 
+/** One tap can put both the document and its body in fullscreen, and each exit only undoes one. */
+const leaveFullscreen = async () => {
+  try {
+    while (document.fullscreenElement) await document.exitFullscreen()
+  } catch {
+    // The browser refused, or is already out.
+  }
+}
+
 const requestFullscreenOnGesture = () => {
   if (!('fullscreenEnabled' in document) || !document.fullscreenEnabled) {
     return
@@ -277,20 +293,21 @@ const requestFullscreenOnGesture = () => {
   showFullscreenHint.value = true
   showToast('Tap anywhere to enter fullscreen')
 
-  const onUserGesture = async () => {
-    const entered = await tryEnterFullscreen()
-    if (entered) {
-      toastMessage.value = ''
-      hideFullscreenHint()
-      document.removeEventListener('pointerdown', onUserGesture, { capture: true })
-      document.removeEventListener('touchstart', onUserGesture, { capture: true })
-      document.removeEventListener('click', onUserGesture, { capture: true })
-    }
-  }
-
   document.addEventListener('pointerdown', onUserGesture, { once: true, capture: true })
   document.addEventListener('touchstart', onUserGesture, { once: true, capture: true })
   document.addEventListener('click', onUserGesture, { once: true, capture: true })
+}
+
+const onUserGesture = async () => {
+  if (await tryEnterFullscreen()) stopFullscreenRequest()
+}
+
+const stopFullscreenRequest = () => {
+  if (showFullscreenHint.value) toastMessage.value = ''
+  hideFullscreenHint()
+  document.removeEventListener('pointerdown', onUserGesture, { capture: true })
+  document.removeEventListener('touchstart', onUserGesture, { capture: true })
+  document.removeEventListener('click', onUserGesture, { capture: true })
 }
 
 // --- This device's own settings, applied live as the master updates them ---
@@ -304,14 +321,20 @@ const wakeLockAvailable = () => window.isSecureContext && 'wakeLock' in navigato
 const showWakeVideo = ref(false)
 const wakeVideo = ref<HTMLVideoElement | null>(null)
 let wakeLock: WakeLockSentinel | null = null
+let mounted = true
 
 const acquireWakeLock = async () => {
   if (wakeLock || document.visibilityState !== 'visible') return
   try {
-    wakeLock = await navigator.wakeLock.request('screen')
-    wakeLock.addEventListener('release', () => (wakeLock = null))
+    const lock = await navigator.wakeLock.request('screen')
+    // Turned off, or the page left, while the browser was deciding.
+    if (!keepAwake.value || !mounted) return void lock.release()
+    wakeLock = lock
+    showWakeVideo.value = false
+    lock.addEventListener('release', () => (wakeLock = null))
   } catch {
-    // Refused (low battery, no permission). The next visibility change tries again.
+    // Refused (low battery, no permission). The video may still do it, and the next visibility change asks again.
+    if (keepAwake.value && mounted) await startWakeVideo()
   }
 }
 
@@ -327,6 +350,12 @@ const playWakeVideo = () => {
   video.play().catch(() => {
     // Autoplay is blocked until the first tap; onFirstTap tries again.
   })
+}
+
+const startWakeVideo = async () => {
+  showWakeVideo.value = true
+  await nextTick()
+  playWakeVideo()
 }
 
 const onFirstTap = () => {
@@ -346,12 +375,29 @@ watch(
       showWakeVideo.value = false
       await acquireWakeLock()
     } else if (on) {
-      showWakeVideo.value = true
-      await nextTick()
-      playWakeVideo()
+      await startWakeVideo()
     } else {
       showWakeVideo.value = false
       releaseWakeLock()
+    }
+  },
+  { immediate: true },
+)
+
+/** Off until the master has sent this device's record, which may say no. */
+const attemptFullscreen = computed(
+  () => !!device.value && !inDesktopWindow.value && (device.value.settings.attemptFullscreen ?? isMobileDevice),
+)
+
+watch(
+  attemptFullscreen,
+  async (on, wasOn) => {
+    if (on) {
+      const entered = await tryEnterFullscreen()
+      if (!entered && attemptFullscreen.value && mounted) requestFullscreenOnGesture()
+    } else if (wasOn) {
+      stopFullscreenRequest()
+      await leaveFullscreen()
     }
   },
   { immediate: true },
@@ -391,6 +437,7 @@ watch(orientation, (setting) => void applyOrientation(setting))
 onMounted(() => {
   updateViewport()
   window.addEventListener('resize', updateViewport)
+  document.addEventListener('keydown', onKeydown)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('pointerdown', onFirstTap, { capture: true })
   void applyOrientation(orientation.value)
@@ -398,8 +445,11 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewport)
+  document.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   document.removeEventListener('pointerdown', onFirstTap, { capture: true })
+  mounted = false
+  stopFullscreenRequest()
   releaseWakeLock()
   if (orientationLocked.value) screen.orientation?.unlock?.()
 })
@@ -432,14 +482,6 @@ onMounted(() => {
   removeFullscreenChangeListener = () => {
     document.removeEventListener('fullscreenchange', onFullscreenChange)
   }
-
-  if (settings.value.attemptFullscreen && !inDesktopWindow.value) {
-    tryEnterFullscreen().then((entered) => {
-      if (!entered) {
-        requestFullscreenOnGesture()
-      }
-    })
-  }
 })
 
 onBeforeUnmount(() => {
@@ -464,7 +506,10 @@ watch(screenList, (list) => {
 </script>
 
 <style scoped>
+/* What the grid sizes itself to. */
 .screen-page {
+  --view-width: 100vw;
+  --view-height: 100vh;
   width: 100%;
   height: 100%;
   max-width: 100%;
@@ -480,6 +525,8 @@ watch(screenList, (list) => {
 }
 
 .screen-page--rotated {
+  --view-width: 100vh;
+  --view-height: 100vw;
   position: fixed;
   top: 0;
   left: 0;
@@ -489,6 +536,19 @@ watch(screenList, (list) => {
   max-height: none;
   transform-origin: top left;
   transform: translateX(100vw) rotate(90deg);
+}
+
+/* Without what a phone's address bar covers. */
+@supports (height: 100dvh) {
+  .screen-page {
+    --view-height: 100dvh;
+  }
+
+  .screen-page--rotated {
+    --view-width: 100dvh;
+    --view-height: 100vw;
+    width: 100dvh;
+  }
 }
 
 /* Not display:none, which some browsers will not play. */

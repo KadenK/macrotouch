@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { DeviceInfo, DeviceRole, DeviceSettings } from '../../packages/shared/types/device'
 import type { ClientInfo } from '../../packages/shared/types/power'
+import { replaceFileSync } from '../../packages/shared/replace-file'
 
 export type DeviceRecord = Omit<DeviceInfo, 'online'> & { secretHash: string }
 const hash = (secret: string) => createHash('sha256').update(secret).digest('hex')
@@ -48,7 +49,7 @@ export class DeviceStore extends EventEmitter {
   private save(id: string) {
     const temp = `${this.file}.${randomBytes(8).toString('hex')}.tmp`
     fs.writeFileSync(temp, JSON.stringify(this.list(), null, 2), { mode: 0o600 })
-    fs.renameSync(temp, this.file)
+    replaceFileSync(temp, this.file)
     this.emit('change', id)
   }
   create(role: DeviceRole, name: string, extra: { nodeId?: string } = {}) {
@@ -65,6 +66,17 @@ export class DeviceStore extends EventEmitter {
     this.records.set(record.id, record)
     this.hashes.set(record.secretHash, record)
     this.save(record.id)
+    return { record, secret }
+  }
+  /** A new secret for a device that lost its own. The old one stops working. */
+  renewSecret(id: string) {
+    const record = this.get(id)
+    if (!record) return undefined
+    const secret = randomBytes(32).toString('base64url')
+    this.hashes.delete(record.secretHash)
+    record.secretHash = hash(secret)
+    this.hashes.set(record.secretHash, record)
+    this.save(id)
     return { record, secret }
   }
   authenticate(secret: string | undefined): DeviceRecord | undefined {
@@ -90,7 +102,7 @@ export class DeviceStore extends EventEmitter {
     if (update.name !== undefined) record.name = update.name
     if (update.settings)
       for (const [key, value] of Object.entries(update.settings)) {
-        if (value === null) delete (record.settings as Record<string, unknown>)[key]
+        if (value === null) Reflect.deleteProperty(record.settings, key)
         else (record.settings as Record<string, unknown>)[key] = value
       }
     this.save(id)
@@ -117,7 +129,12 @@ export class DeviceStore extends EventEmitter {
     if (!record) return
     record.lastSeenAt = new Date().toISOString()
     if (address) record.lastAddress = address
-    this.save(id)
+    try {
+      this.save(id)
+    } catch (error) {
+      // Only when it was last seen is lost.
+      console.error('[Devices] Could not save the devices:', error)
+    }
   }
 }
 export function deviceInfo(record: DeviceRecord, online = false): DeviceInfo {
@@ -142,10 +159,19 @@ export function deviceCookies(secret: string, { secure, dropPlain }: { secure: b
     ...(dropPlain ? [`${PLAIN_COOKIE}=; ${common}; Max-Age=0`] : []),
   ]
 }
-export function validOrigin(origin: string | undefined, host: string | undefined) {
+/**
+ * Whether a request came from this app's own pages. Browsers send cookies to every port of a host, so a page
+ * of another program on this computer (another port) is refused too. The websocket's own port is not the
+ * pages' port, so theirs, `httpPort`, is allowed besides the one asked for.
+ */
+export function validOrigin(origin: string | undefined, host: string | undefined, httpPort: number) {
   if (!origin) return true
   try {
-    return !!host && new URL(origin).hostname === new URL(`http://${host}`).hostname
+    const from = new URL(origin)
+    // Read with the page's own scheme, so a default port left out on one side still matches.
+    const to = new URL(`${from.protocol}//${host}`)
+    const port = (url: URL) => url.port || (url.protocol === 'https:' ? '443' : '80')
+    return !!host && from.hostname === to.hostname && [port(to), String(httpPort)].includes(port(from))
   } catch {
     return false
   }

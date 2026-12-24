@@ -1,8 +1,4 @@
-/**
- * Editor to master (Electron, on exit), and master to its action servers: shut down. Editor-only.
- *
- * The master stops its local Action Server before it goes.
- */
+/** The desktop app, as an editor, to the master, and the master to the action server on its computer: stop. */
 export interface Quit {
   type: 'quit'
 }

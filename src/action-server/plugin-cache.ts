@@ -1,13 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import {
-  canonicalPluginPayload,
-  isSafePluginPath,
-  validatePluginFiles,
-  type PluginFiles,
-} from '../../packages/shared/types/plugin'
-import { readManifest } from './plugin-manifest'
+import { canonicalPluginPayload, validatePluginFiles, type PluginFiles } from '../../packages/shared/types/plugin'
+import { replaceFile } from '../../packages/shared/replace-file'
+import { readPackage } from '../../packages/shared/plugin-package'
 
 export const validId = (id: string): boolean => /^[a-z0-9-]+$/.test(id) && !id.startsWith('core-')
 export class PluginCache {
@@ -63,19 +59,10 @@ export class PluginCache {
   }
   async install(id: string, sha256: string, files: PluginFiles): Promise<void> {
     if (!validId(id) || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid package')
-    const validation = validatePluginFiles(files)
-    if (!validation.ok) throw new Error(validation.error)
+    const manifest = readPackage(files)
+    if (manifest.id !== id) throw new Error('Package is for another plugin')
     if (createHash('sha256').update(canonicalPluginPayload(files)).digest('hex') !== sha256)
       throw new Error('Package hash mismatch')
-    const manifest = readManifest(
-      JSON.parse(Buffer.from(files['package.json'] ?? '', 'base64').toString('utf8')) as unknown,
-    )
-    if (
-      manifest.id !== id ||
-      !isSafePluginPath(manifest.server ?? 'server.mjs') ||
-      !Object.hasOwn(files, manifest.server ?? 'server.mjs')
-    )
-      throw new Error('Invalid package manifest')
     const parent = path.join(this.root, id)
     await mkdir(this.root, { recursive: true })
     try {
@@ -95,7 +82,7 @@ export class PluginCache {
         await writeFile(dest, Buffer.from(encoded, 'base64'))
       }
       await rm(target, { recursive: true, force: true })
-      await rename(temp, target)
+      await replaceFile(temp, target)
     } finally {
       await rm(temp, { recursive: true, force: true })
     }
@@ -165,7 +152,7 @@ export class PluginCache {
     const temp = path.join(dir, `.tmp-${randomUUID()}`)
     try {
       await writeFile(temp, JSON.stringify(secrets), { mode: 0o600 })
-      await rename(temp, target)
+      await replaceFile(temp, target)
       await chmod(target, 0o600)
     } finally {
       await rm(temp, { force: true })

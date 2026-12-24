@@ -37,7 +37,7 @@ export class ActionStateHub {
     private readonly nodes: ActionServerRegistry,
     private readonly getState: () => MacroState,
     private readonly viewedScreens: () => Iterable<string>,
-    private readonly sendToControllers: (msg: ActionStateMessage) => void,
+    private readonly sendToRemotes: (msg: ActionStateMessage) => void,
     private readonly readProgress: (macroId: string, kind: ProgressSource['kind']) => ActionStateReading,
   ) {}
 
@@ -51,9 +51,11 @@ export class ActionStateHub {
     const { screens, macros } = this.getState()
     const wanted = new Map<NodeSocket, Map<ActionStateKey, WatchedAction>>()
     const progress = new Map<ActionStateKey, ProgressSource>()
+    /** Still on a viewed screen, but no node can read them any more: the plugin was removed or its action changed. */
+    const unread = new Set<ActionStateKey>()
 
     for (const screenId of new Set(this.viewedScreens())) {
-      const screen = screens[screenId]
+      const screen = Object.hasOwn(screens, screenId) ? screens[screenId] : undefined
       if (!screen) continue
       for (const row of screen.macroRows) {
         for (const macroId of row.macrosIds) {
@@ -66,7 +68,10 @@ export class ActionStateHub {
           }
           const { key, actionId, parameters, nodeId, kind } = source
           const socket = this.nodes.findStateful(actionId, parameters, nodeId)
-          if (!socket) continue
+          if (!socket) {
+            unread.add(key)
+            continue
+          }
           let list = wanted.get(socket)
           if (!list) wanted.set(socket, (list = new Map()))
           list.set(key, {
@@ -97,7 +102,9 @@ export class ActionStateHub {
       if (sameSet(before, after)) continue
 
       // A node that stops watching a key stops refreshing it, so drop the reading.
-      for (const key of before) if (!after.has(key)) this.cache.delete(key)
+      const dropped = [...before].filter((key) => !after.has(key))
+      this.clear(dropped.filter((key) => unread.has(key)))
+      for (const key of dropped) this.cache.delete(key)
       this.watching.set(socket, after)
       const message: WatchActions = {
         type: 'watch-actions',
@@ -114,7 +121,7 @@ export class ActionStateHub {
     const accepted = states.filter((entry) => watched.has(entry.key))
     if (!accepted.length) return
     for (const entry of accepted) this.cache.set(entry.key, entry)
-    this.sendToControllers({ type: 'action-state', states: accepted })
+    this.sendToRemotes({ type: 'action-state', states: accepted })
   }
 
   /** A macro's run started, moved on or ended. */
@@ -131,13 +138,18 @@ export class ActionStateHub {
       updatedAt: Date.now(),
     }))
     for (const entry of states) this.cache.set(entry.key, entry)
-    this.sendToControllers({ type: 'action-state', states })
+    this.sendToRemotes({ type: 'action-state', states })
   }
 
   /** Clear a departed node's readings, and tell remotes they are now unknown. */
   private forget(socket: NodeSocket): void {
     const keys = this.watching.get(socket) ?? new Set()
     this.watching.delete(socket)
+    this.clear(keys)
+  }
+
+  /** Drop readings nobody makes any more, and tell remotes they are unknown. */
+  private clear(keys: Iterable<ActionStateKey>): void {
     const cleared: ActionStateEntry[] = []
     for (const key of keys) {
       const entry = this.cache.get(key)
@@ -150,7 +162,7 @@ export class ActionStateHub {
         updatedAt: Date.now(),
       })
     }
-    if (cleared.length) this.sendToControllers({ type: 'action-state', states: cleared })
+    if (cleared.length) this.sendToRemotes({ type: 'action-state', states: cleared })
   }
 }
 

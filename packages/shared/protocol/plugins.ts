@@ -25,14 +25,17 @@ export interface InstallPlugin {
 }
 
 /**
- * Local editor to master, relayed unchanged to the named action server(s).
+ * Editor to master, then master to the named action server(s), to each with a
+ * `requestId` that it answers with `action-result` once the values are saved.
  *
- * The master stores nothing and forwards it to no other client. `null` clears
- * a value. The action server writes its 0600 secrets file and reactivates the
- * plugin; its re-sent `hello` reports which secrets are set.
+ * The master forwards it to no other client, and keeps the values only until
+ * the action server has them: one that is offline gets them when it connects.
+ * `null` clears a value. The action server writes its 0600 secrets file and
+ * reactivates the plugin; its re-sent `hello` reports which secrets are set.
  */
 export interface PluginSecrets {
   type: 'plugin-secrets'
+  requestId?: RequestId
   pluginId: string
   nodeId: NodeId | 'all'
   values: Record<string, string | null>

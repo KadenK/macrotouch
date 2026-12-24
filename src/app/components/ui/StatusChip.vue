@@ -23,6 +23,6 @@ withDefaults(defineProps<{ tone?: 'neutral' | 'success' | 'warning' | 'danger' }
   color: var(--color-secondary-600);
 }
 .danger {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 </style>

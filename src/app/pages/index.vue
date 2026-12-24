@@ -128,6 +128,7 @@ onMounted(async () => {
   align-items: center;
   justify-content: center;
   gap: var(--space-3);
+  box-sizing: border-box;
   min-height: 100vh;
   padding: var(--space-6);
   text-align: center;
@@ -156,7 +157,7 @@ onMounted(async () => {
 }
 
 .error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .claim {

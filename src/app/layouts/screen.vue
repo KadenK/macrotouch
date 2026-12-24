@@ -1,9 +1,9 @@
 <template>
-  <div class="screen-layout">
+  <main class="screen-layout">
     <ConnectionStatus />
     <NotPaired />
     <slot />
-  </div>
+  </main>
 </template>
 
 <script lang="ts" setup></script>
@@ -17,5 +17,13 @@
   box-sizing: border-box;
   overflow: hidden;
   position: relative;
+}
+
+/* Without what a phone's address bar covers. */
+@supports (height: 100dvh) {
+  .screen-layout {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
 }
 </style>

@@ -2,7 +2,7 @@ import type { OSPlatform } from '../platform'
 import type { ActionLayout, ActionSetting, ActionStateInfo } from './action'
 import type { Availability, PluginSettingField } from './plugin'
 
-/** Identifies one Action Server process. Assigned by the node, stable for its lifetime. */
+/** Tells one action server from another. It makes up its own, and keeps it. */
 export type NodeId = string
 
 /**
@@ -54,7 +54,7 @@ export function secretHint(value: string | undefined): SecretHint | null {
     : { length: value.length }
 }
 
-/** A named group of actions, as the Action Server presents them to the editor. */
+/** A plugin and its actions, as the editor lists them. */
 export interface ActionGroup {
   /** The plugin id. */
   id: string
@@ -76,17 +76,17 @@ export interface ActionGroup {
   actions: ActionDescriptor[]
 }
 
-/** Everything one node can run, grouped for display. */
+/** All that a node can do. */
 export interface ActionCatalog {
   groups: ActionGroup[]
 }
 
-/** What the master knows about a connected node. */
+/** A connected action server. */
 export interface NodeInfo {
   nodeId: NodeId
   label: string
   platform: OSPlatform
-  /** True for the Action Server the master launched on this computer. */
+  /** The one that the master started itself, on its own computer. */
   local: boolean
 }
 

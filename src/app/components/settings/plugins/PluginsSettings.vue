@@ -128,6 +128,8 @@ function status(plugin: { id: string; enabled: boolean }) {
   const details = perNode
     .filter((item) => item.message)
     .map((item) => `${store.nodePrefix(item.node)}${item.message}${item.hint ? ` — ${item.hint}` : ''}`)
+  const uiError = store.pluginUiErrors[plugin.id]
+  if (uiError) return { kind: 'plugin-error', label: 'Error', details: [uiError, ...details] }
   return { kind: worst?.kind ?? 'not-ready', label: worst?.label ?? 'No action server', details }
 }
 function tone(kind: string) {
@@ -182,7 +184,7 @@ button:focus-visible {
   outline-offset: 2px;
 }
 .danger-btn {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   border-color: var(--color-danger);
 }
 .danger-btn:hover {

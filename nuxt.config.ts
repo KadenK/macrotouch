@@ -18,7 +18,9 @@ export default defineNuxtConfig({
 
   app: {
     head: {
-      link: [{ rel: 'icon', type: 'image/svg+xml', href: '/_nuxt/assets/icons/logo.svg' }],
+      title: 'MacroTouch',
+      htmlAttrs: { lang: 'en' },
+      link: [{ rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' }],
       // Set the theme before first paint so there is no light-mode flash.
       script: [
         {
@@ -65,6 +67,11 @@ export default defineNuxtConfig({
   },
 
   icon: {
+    // The icons the app itself uses are found by the scan and bundled. The rest of the sets the icon picker offers
+    // come from the master (src/app/plugins/icons.client.ts). Only an icon from another set, which a plugin may
+    // name, is looked up at the public Iconify API.
+    provider: 'iconify',
+    clientBundle: { scan: true },
     customCollections: [
       {
         prefix: 'mt',

@@ -12,6 +12,9 @@
     :text="text"
     :fill-color="fillColor"
     role="slider"
+    :tabindex="interactive ? 0 : undefined"
+    :aria-label="macro.name || 'Unnamed macro'"
+    :aria-valuetext="text"
     :aria-orientation="look.style === 'vertical' ? 'vertical' : 'horizontal'"
     aria-valuemin="0"
     aria-valuemax="100"
@@ -20,6 +23,7 @@
     @pointermove="onMove"
     @pointerup="onUp"
     @pointercancel="onUp"
+    @keydown="onKey"
   />
 </template>
 
@@ -93,11 +97,34 @@ function onMove(event: PointerEvent) {
   send(local.value)
 }
 
+const STEPS: Record<string, number> = {
+  ArrowRight: 0.05,
+  ArrowUp: 0.05,
+  ArrowLeft: -0.05,
+  ArrowDown: -0.05,
+  PageUp: 0.2,
+  PageDown: -0.2,
+  Home: -1,
+  End: 1,
+}
+function onKey(event: KeyboardEvent) {
+  const step = STEPS[event.key]
+  if (!interactive.value || step === undefined || event.ctrlKey || event.altKey || event.metaKey) return
+  event.preventDefault()
+  local.value = Math.min(1, Math.max(0, shown.value + step))
+  send(local.value)
+  hold()
+}
+
 function onUp() {
   if (!dragging.value) return
   dragging.value = false
   send(local.value, true)
-  // Keep showing the dragged value until the reading catches up.
+  hold()
+}
+
+/** Keep showing the user's value until the reading catches up. */
+function hold() {
   now.value = Date.now()
   holdUntil.value = now.value + HOLD_MS
   clearTimeout(holdTimer)
@@ -114,6 +141,11 @@ onBeforeUnmount(() => {
 .slider-face {
   /* Dragging must not scroll the remote. */
   touch-action: none;
+}
+
+.slider-face:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: -3px;
 }
 
 .slider-face--live {

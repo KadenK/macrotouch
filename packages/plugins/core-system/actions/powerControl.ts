@@ -6,7 +6,7 @@ import {
   type PluginActionState,
   type PluginContext,
   type PluginOS,
-} from '../../../plugin-sdk'
+} from '../../../plugin-sdk/index'
 import { autoScreenOff, autoSuspend, isGnome, readSwitch, toggleSwitch, type GnomeSwitch } from '../utils/gnomeSettings'
 import { isInhibited, toggleInhibitor, type IdleEffect } from '../utils/idleInhibitor'
 

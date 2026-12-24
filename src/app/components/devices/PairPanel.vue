@@ -45,11 +45,11 @@
         @click="selectedIndex = index"
       >
         <div class="card-main">
-          <div class="card-title">
+          <button type="button" class="card-title" :aria-expanded="index === selectedIndex">
             <span class="label">Interface</span>
             <span class="value">{{ iface.name }}</span>
             <span v-if="index === 0" class="badge" title="Primary interface (recommended)">Primary</span>
-          </div>
+          </button>
 
           <div class="card-row">
             <span class="label">IP</span>
@@ -85,7 +85,7 @@ import { useWebSocket } from '~/composables/useWebSocket'
  * master closes pairing 20 s after the last heartbeat, so unmounting this
  * panel (closing it, or leaving the page) ends pairing on its own.
  */
-const { networkInterfaces, qrCodes, loading, error } = useNetwork()
+const { networkInterfaces, qrCodes, loading, error, refresh } = useNetwork()
 
 const selectedIndex = ref(0)
 
@@ -104,7 +104,11 @@ watch(isConnected, (connected) => connected && devices.sendHeartbeat(), {
 })
 
 onMounted(() => {
-  heartbeat = setInterval(() => devices.sendHeartbeat(), HEARTBEAT_MS)
+  heartbeat = setInterval(() => {
+    devices.sendHeartbeat()
+    // This computer may have joined another network.
+    void refresh()
+  }, HEARTBEAT_MS)
   clock = setInterval(() => (now.value = Date.now()), 1000)
 })
 
@@ -168,7 +172,7 @@ const outcomeText = computed(() => (devices.outcome ? (OUTCOMES[devices.outcome.
 .status-error {
   border-color: rgba(220, 38, 38, 0.35);
   background: rgba(220, 38, 38, 0.04);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 .status-empty {
@@ -208,6 +212,13 @@ const outcomeText = computed(() => (devices.outcome ? (OUTCOMES[devices.outcome.
 }
 
 .card-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

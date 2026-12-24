@@ -2,7 +2,7 @@
  * A v4 UUID that also works over plain HTTP.
  *
  * `crypto.randomUUID` only exists in secure contexts (HTTPS or localhost), so a
- * phone opening the controller by LAN IP does not have it. `getRandomValues` is
+ * phone opening the remote by LAN IP does not have it. `getRandomValues` is
  * available everywhere.
  */
 export function uuid(): string {

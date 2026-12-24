@@ -5,9 +5,14 @@
       :class="['modal-overlay', { 'modal-overlay--held': heldTop !== null }]"
       :style="heldTop !== null ? { paddingTop: `${heldTop}px` } : undefined"
       @pointerdown.self="close"
+      @keydown="onKeydown"
     >
       <div
         ref="container"
+        role="dialog"
+        aria-modal="true"
+        :aria-labelledby="titleId"
+        tabindex="-1"
         :style="heldTop !== null ? { maxHeight: `calc(100vh - ${heldTop}px - 1rem)` } : undefined"
         :class="[
           'modal-container',
@@ -18,7 +23,7 @@
         ]"
       >
         <div class="modal-header">
-          <h2 class="modal-title">{{ title }}</h2>
+          <h2 :id="titleId" class="modal-title">{{ title }}</h2>
           <div class="modal-actions">
             <button v-if="showBack" aria-label="Go back" class="modal-button modal-back-btn" @click="close">←</button>
             <button v-if="showClose" aria-label="Close modal" class="modal-button modal-close-btn" @click="close">
@@ -44,6 +49,8 @@
 </template>
 
 <script setup lang="ts">
+import { useDialogFocus } from '~/composables/useDialogFocus'
+
 interface Props {
   modelValue: boolean
   title: string
@@ -95,6 +102,9 @@ watch(
 const close = () => {
   isOpen.value = false
 }
+
+const titleId = useId()
+const onKeydown = useDialogFocus(container, () => isOpen.value, close)
 </script>
 
 <style scoped lang="postcss">
@@ -123,6 +133,7 @@ const close = () => {
   max-width: 600px;
   max-height: 80vh;
   box-shadow: var(--shadow-sm);
+  outline: none;
 }
 
 .modal-container--fixed {

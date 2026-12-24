@@ -9,7 +9,7 @@
         placeholder="Paste a file or folder path"
         @input="onInput"
       />
-      <template v-if="canBrowse">
+      <template v-if="desktopApp">
         <button type="button" class="browse-button" @click="browse('file')">File</button>
         <button type="button" class="browse-button" @click="browse('folder')">Folder</button>
       </template>
@@ -18,9 +18,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, ref } from 'vue'
-
-type PathKind = 'file' | 'folder'
+import { computed } from 'vue'
 
 const props = defineProps({
   modelValue: {
@@ -39,15 +37,8 @@ const emit = defineEmits<{
 
 const inputId = computed(() => props.id)
 
-// Browsers only give file names.
-const canBrowse = ref(false)
-
-const electronAPI = () =>
-  (window as any).electronAPI as { selectPath?: (kind: PathKind) => Promise<string | null> } | undefined
-
-onMounted(() => {
-  canBrowse.value = typeof electronAPI()?.selectPath === 'function'
-})
+// Only the desktop app can tell where a file is. A browser gives its name and contents.
+const desktopApp = window.electronAPI
 
 const updateValue = (value: string) => {
   emit('update:modelValue', value)
@@ -58,13 +49,9 @@ const onInput = (event: Event) => {
   updateValue(target.value)
 }
 
-const browse = async (kind: PathKind) => {
-  try {
-    const selected = await electronAPI()?.selectPath?.(kind)
-    if (selected) updateValue(selected)
-  } catch (err) {
-    console.warn('FilepathInput: selectPath failed', err)
-  }
+const browse = async (kind: 'file' | 'folder') => {
+  const chosen = await desktopApp?.selectPath(kind)
+  if (chosen) updateValue(chosen)
 }
 </script>
 

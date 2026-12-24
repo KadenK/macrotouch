@@ -52,6 +52,7 @@ export class StateMonitor {
         this.last.delete(key)
         this.pushLast.delete(key)
       }
+    for (const key of this.failures.keys()) if (!next.has(key)) this.failures.delete(key)
     for (const [key, unsubscribe] of this.subscriptions) {
       if (!next.has(key) || JSON.stringify(next.get(key)) !== JSON.stringify(this.watched.get(key))) {
         this.unsubscribe(unsubscribe)
@@ -65,16 +66,23 @@ export class StateMonitor {
       const state = findActionState(item?.action.states, w.parameters, w.kind)
       if (state?.subscribe && item) {
         try {
-          const unsubscribe = state.subscribe(
+          // A plugin may still report after it was told to stop; only the current subscription counts.
+          let live = true
+          const stop = state.subscribe(
             w.parameters,
-            (value, appearance) => this.emitReading(w, value, appearance),
+            (value, appearance) => {
+              if (live) this.emitReading(w, value, appearance)
+            },
             item.ctx,
           )
-          this.subscriptions.set(w.key, unsubscribe)
+          this.subscriptions.set(w.key, () => {
+            live = false
+            stop()
+          })
           // A subscription only reports changes, so read the current value once.
           if (state.get)
             void this.read(w).then((value) => {
-              if (this.subscriptions.has(w.key) && !this.pushLast.has(w.key)) this.emitReading(w, value)
+              if (live && !this.pushLast.has(w.key)) this.emitReading(w, value)
             })
         } catch (error) {
           console.warn(`Failed to subscribe to ${w.actionId}`, redactSecrets(errorText(error), item.ctx.secrets))
@@ -171,14 +179,14 @@ export class StateMonitor {
 
   private emitReading(w: WatchedAction, raw: ActionStateReading, rawAppearance?: ActionAppearance): void {
     if (!this.watched.has(w.key)) return
-    let value: ActionStateReading
+    let value: ActionStateReading = null
     let appearance: ActionAppearance | undefined
     try {
       value = toJson(raw)
       appearance = toJson(rawAppearance) ?? undefined
     } catch (err) {
+      // Unknown, like a polled reading that fails: the last good one may no longer be true.
       this.warnFailure(w, err)
-      return
     }
     const signature = JSON.stringify([value, appearance])
     if (this.pushLast.get(w.key) === signature) return

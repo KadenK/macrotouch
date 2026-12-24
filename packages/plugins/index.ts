@@ -4,7 +4,7 @@ import systemPkg from './core-system/package.json'
 import system from './core-system'
 import mediaPkg from './core-media/package.json'
 import media from './core-media'
-import type { PluginModule } from '../plugin-sdk'
+import type { PluginModule } from '../plugin-sdk/index'
 
 /**
  * Built-in plugins, bundled into the action server.

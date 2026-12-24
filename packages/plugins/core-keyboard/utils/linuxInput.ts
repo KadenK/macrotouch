@@ -1,4 +1,4 @@
-import type { PluginContext } from '../../../plugin-sdk'
+import type { PluginContext } from '../../../plugin-sdk/index'
 
 const isWayland = (): boolean => !!process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland'
 

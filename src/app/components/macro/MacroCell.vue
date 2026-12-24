@@ -10,14 +10,23 @@
     @dragstart="isDragging = true"
     @dragend="isDragging = false"
   >
-    <button v-if="mode === 'edit'" :type="'button'" class="macro edit" @click="openEditor">
+    <button
+      v-if="mode === 'edit'"
+      type="button"
+      class="macro edit"
+      :aria-label="editLabel"
+      :aria-describedby="macro ? 'macro-keys' : undefined"
+      @click="openEditor"
+      @keydown="onEditKey"
+    >
       <component :is="display" v-if="macro" v-bind="displayProps" />
       <div v-else class="macro-display placeholder">
         <span class="placeholder-icon">+</span>
       </div>
     </button>
 
-    <div v-else class="macro interact">
+    <!-- A press on the keyboard is a click on the face, as a tap is, so a plugin's face works too. -->
+    <div v-else class="macro interact" v-bind="button" @keydown="onPressKey">
       <!-- The `idle` face setting's hide: only the macro's background while there is no reading. -->
       <div
         v-if="macro && idleHidden"
@@ -71,12 +80,14 @@ import MacroEditModal from './MacroEditModal.vue'
 import { idleFaceSetting, isIdle, previewEntry, useMacroFace, type MacroDisplayProps } from '~/composables/useMacroFace'
 import {
   colorToHex,
+  isMediaInfo,
   offeredStates,
   type ActionStateEntry,
   type ActionStateValue,
   type Macro,
   type Position,
 } from '~~/packages/shared/types'
+import { rangeText, rangeValue } from '~~/packages/shared/types/action'
 
 /**
  * One grid cell: an empty slot, or a macro drawn by its face
@@ -102,6 +113,8 @@ const {
 const emit = defineEmits<{
   (e: 'update'): void
   (e: 'resize-start', event: PointerEvent, edges: Edges): void
+  /** An arrow key moved the macro by this much, or resized it. */
+  (e: 'nudge', by: Position, resize: boolean): void
 }>()
 
 const zones: { name: string; edges: Edges }[] = [
@@ -175,6 +188,54 @@ const missingAction = computed(() => {
     : `The plugin for this macro isn't installed${where}, so it can't run`
 })
 
+const editLabel = computed(() =>
+  macro.value
+    ? macro.value.name || 'Unnamed macro'
+    : `Add a macro at row ${position.row + 1}, column ${position.column + 1}`,
+)
+
+/** Remote only: what the macro is to a screen reader and the keyboard. The slider face is a control itself. */
+const button = computed(() => {
+  const m = macro.value
+  if (!m || face.value.id === 'core/slider') return {}
+  const value = idleHidden.value ? undefined : store.getActionState(m)?.value
+  const reading = isMediaInfo(value)
+    ? [value.title, value.artist].filter(Boolean).join(', ')
+    : typeof value === 'string' || (typeof value === 'number' && m.stateKind !== 'range')
+      ? String(value)
+      : m.stateKind === 'range' && rangeValue(value) !== undefined
+        ? (rangeText(value) ?? `${Math.round(rangeValue(value)! * 100)}%`)
+        : ''
+  return {
+    tabindex: 0,
+    // A plugin's face can hold controls of its own, which a button would hide.
+    role: face.value.id.startsWith('core/') ? 'button' : 'group',
+    'aria-label': [m.name || 'Unnamed macro', reading].filter(Boolean).join(': '),
+    'aria-pressed': typeof value === 'boolean' ? value : undefined,
+  }
+})
+
+function onPressKey(event: KeyboardEvent) {
+  if (event.target !== event.currentTarget || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return
+  event.preventDefault()
+  const element = (event.currentTarget as HTMLElement).firstElementChild
+  if (element instanceof HTMLElement) element.click()
+}
+
+const ARROWS: Record<string, Position> = {
+  ArrowUp: { row: -1, column: 0 },
+  ArrowDown: { row: 1, column: 0 },
+  ArrowLeft: { row: 0, column: -1 },
+  ArrowRight: { row: 0, column: 1 },
+}
+/** Editor only: arrow keys move the macro, or resize it with Shift. */
+function onEditKey(event: KeyboardEvent) {
+  const by = ARROWS[event.key]
+  if (!by || !macro.value || event.ctrlKey || event.altKey || event.metaKey) return
+  event.preventDefault()
+  emit('nudge', by, event.shiftKey)
+}
+
 const isModalOpen = ref(false)
 
 // Moving is handled by the screen, which knows the grid. This only dims the macro being carried.
@@ -186,7 +247,7 @@ function openEditor() {
 
 function handleTrigger(value?: ActionStateValue) {
   if (mode !== 'interact' || !macroId || !store.getMacro(macroId)) return
-  // No-op where unsupported (iOS).
+  // Not every browser can: Safari and Firefox have no `vibrate`.
   if (store.settings.buttonHaptics) navigator.vibrate?.(10)
   store.triggerMacro(macroId, value)
 }
@@ -280,6 +341,11 @@ function handleTrigger(value?: ActionStateValue) {
 
     &:active {
       opacity: 0.8;
+    }
+
+    &:focus-visible {
+      outline: 3px solid var(--color-primary);
+      outline-offset: -3px;
     }
   }
 
@@ -416,5 +482,15 @@ function handleTrigger(value?: ActionStateValue) {
 .macro-container:hover:not(.macro-container--dragging) .resize-zone--bottom-right,
 .macro-container--resizing .resize-zone--bottom-right {
   opacity: 1;
+}
+
+/* No hover on a touchscreen, and a finger needs a larger grip. */
+@media (hover: none) {
+  .resize-zone--bottom-right {
+    /* No more than a corner of a small cell, or there would be nothing left to tap. */
+    width: min(32px, 40%);
+    height: min(32px, 40%);
+    opacity: 1;
+  }
 }
 </style>

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
-import type { PluginContext } from '../../../plugin-sdk'
+import type { PluginContext } from '../../../plugin-sdk/index'
 
 /**
  * How busy the graphics card is and how much of its memory is in use.

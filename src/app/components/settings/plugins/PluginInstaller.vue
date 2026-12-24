@@ -109,6 +109,8 @@ function installFolder(event: Event) {
     for (const file of chosen) {
       const path = file.webkitRelativePath.split('/').slice(1).join('/')
       if (path.split('/').some((part) => part.startsWith('.') || part === 'node_modules')) continue
+      // A package made from this folder, which the packer leaves out too.
+      if (path.endsWith('.mtplugin.json')) continue
       if (!isSafePluginPath(path)) throw new Error(`Invalid path: ${path}`)
       bytes += file.size
       if (Object.keys(files).length >= PLUGIN_PACKAGE_LIMITS.maxFiles || bytes > PLUGIN_PACKAGE_LIMITS.maxTotalBytes)
@@ -139,7 +141,7 @@ function installFolder(event: Event) {
   font-size: var(--text-sm);
 }
 .error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 .file-button {
   display: inline-flex;

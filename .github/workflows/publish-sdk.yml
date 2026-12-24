@@ -1,6 +1,6 @@
 name: Publish plugin SDK
 
-# Push a tag like `sdk-v0.1.0` that matches packages/plugin-sdk/package.json, or run it by hand.
+# Push a tag like `sdk-v0.1.0` that matches packages/plugin-sdk/package.json, or run it by hand on such a tag.
 on:
   push:
     tags: ['sdk-v*']
@@ -16,6 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check the tag matches the package version
+        run: |
+          version=$(node -p "require('./packages/plugin-sdk/package.json').version")
+          [ "sdk-v${version}" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
+
       - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v7
@@ -27,13 +32,9 @@ jobs:
 
       - run: pnpm typecheck:protocol
 
-      - run: pnpm build:sdk
+      - run: pnpm test
 
-      - name: Check the tag matches the package version
-        if: startsWith(github.ref, 'refs/tags/sdk-v')
-        run: |
-          version=$(node -p "require('./packages/plugin-sdk/package.json').version")
-          [ "sdk-v${version}" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
+      - run: pnpm build:sdk
 
       - run: pnpm publish --no-git-checks
         working-directory: packages/plugin-sdk

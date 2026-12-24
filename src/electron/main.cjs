@@ -106,7 +106,9 @@ function startOnBootRegistered() {
 
 /** Whether the OS launched us at login. macOS 13+ ignores our args, so ask it instead. */
 function startedAtLogin() {
-  return process.argv.includes(BOOT_FLAG) || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+  return (
+    process.argv.includes(BOOT_FLAG) || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+  )
 }
 
 // Where the master server lives. Mirrors DEFAULT_MASTER in packages/shared/websocket.ts
@@ -118,6 +120,8 @@ const MASTER = {
   wsPort: Number(process.env.WS_PORT || 4322),
 }
 const MASTER_URL = `http://${MASTER.host}:${MASTER.httpPort}`
+// Without the port when that is 80, as the pages' own addresses are.
+const MASTER_ORIGIN = new URL(MASTER_URL).origin
 
 // Set only when this app started the master, so only then does it stop it on quit.
 let masterProcess = null
@@ -190,7 +194,11 @@ async function stopMaster() {
   if (!child) return
   const cookie = await deviceCookie().catch(() => undefined)
   if (!cookie) {
-    try { child.kill('SIGTERM') } catch { /* Already gone. */ }
+    try {
+      child.kill('SIGTERM')
+    } catch {
+      /* Already gone. */
+    }
     return
   }
 
@@ -200,9 +208,13 @@ async function stopMaster() {
       resolve()
     }
     const timer = setTimeout(() => {
-      try { child.kill('SIGTERM') } catch { /* Already gone. */ }
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        /* Already gone. */
+      }
       resolve()
-    }, 2000)
+    }, 5000)
 
     try {
       const socket = new WebSocket(`ws://${MASTER.host}:${MASTER.wsPort}`, {
@@ -217,7 +229,11 @@ async function stopMaster() {
       child.once('exit', done)
     } catch (err) {
       console.error('Failed to ask the master to quit:', err)
-      try { child.kill('SIGTERM') } catch { /* Already gone. */ }
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        /* Already gone. */
+      }
       done()
     }
   })
@@ -230,38 +246,79 @@ async function deviceCookie() {
   return cookies[0]?.value
 }
 
+/** Mirrors resolveDataRoot in src/action-server/data-root.ts (this file cannot import TypeScript); change both together. */
+function dataRoot() {
+  const { MACROTOUCH_DATA_DIR, XDG_DATA_HOME } = process.env
+  if (MACROTOUCH_DATA_DIR) return MACROTOUCH_DATA_DIR
+  if (!XDG_DATA_HOME) return path.join(app.getPath('home'), '.macroTouch')
+  const own = path.join(XDG_DATA_HOME, 'macrotouch')
+  const old = ['node-id', 'devices.json', 'action-server.json'].some((file) =>
+    fs.existsSync(path.join(XDG_DATA_HOME, file)),
+  )
+  return old && !fs.existsSync(own) ? XDG_DATA_HOME : own
+}
+
 async function startRoute() {
   try {
     const cookie = await deviceCookie()
     const state = await new Promise((resolve, reject) => {
-      const req = http.get(`${MASTER_URL}/api/session`, {
-        headers: cookie ? { Cookie: `mt_device=${cookie}` } : {},
-        timeout: 1000,
-      }, (res) => {
-        let body = ''
-        res.setEncoding('utf8')
-        res.on('data', (chunk) => (body += chunk))
-        res.on('end', () => {
-          try {
-            if (res.statusCode !== 200) throw new Error(`Session request returned ${res.statusCode}`)
-            resolve(JSON.parse(body))
-          } catch (err) { reject(err) }
-        })
-        res.on('error', reject)
-      })
+      const req = http.get(
+        `${MASTER_URL}/api/session`,
+        {
+          headers: cookie ? { Cookie: `mt_device=${cookie}` } : {},
+          timeout: 1000,
+        },
+        (res) => {
+          let body = ''
+          res.setEncoding('utf8')
+          res.on('data', (chunk) => (body += chunk))
+          res.on('end', () => {
+            try {
+              if (res.statusCode !== 200) throw new Error(`Session request returned ${res.statusCode}`)
+              resolve(JSON.parse(body))
+            } catch (err) {
+              reject(err)
+            }
+          })
+          res.on('error', reject)
+        },
+      )
       req.on('timeout', () => req.destroy())
       req.on('error', reject)
     })
     if (state.device) return '/editor'
     if (state.claimOpen) {
-      const root = process.env.MACROTOUCH_DATA_DIR || process.env.XDG_DATA_HOME || path.join(app.getPath('home'), '.macroTouch')
-      const { setupCode } = JSON.parse(fs.readFileSync(path.join(root, 'bootstrap.json'), 'utf8'))
+      const { setupCode } = JSON.parse(fs.readFileSync(path.join(dataRoot(), 'bootstrap.json'), 'utf8'))
       if (typeof setupCode === 'string' && setupCode) return `/#setup=${encodeURIComponent(setupCode)}`
     }
   } catch (err) {
     console.error('Could not determine startup session:', err)
   }
   return '/'
+}
+
+/** Keeps a window on the master's own pages. Links to anywhere else open in the default browser. */
+function containNavigation(win) {
+  const openOutside = (url) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url)
+  }
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, url) => {
+    if (URL.parse(url)?.origin === MASTER_ORIGIN) return
+    event.preventDefault()
+    openOutside(url)
+  })
+}
+
+/** Registers a handler that only the editor window's own page may call. */
+function handleFromEditor(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (URL.parse(event.senderFrame?.url ?? '')?.origin !== MASTER_ORIGIN) throw new Error('Not allowed')
+    return handler(...args)
+  })
 }
 
 /** Brings the window to the front on the given route, creating it if needed. */
@@ -292,8 +349,10 @@ function loadWindowState() {
     if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
       const area = screen.getDisplayMatching({ x: saved.x, y: saved.y, width, height }).workArea
       const visible =
-        saved.x < area.x + area.width && saved.x + width > area.x &&
-        saved.y < area.y + area.height && saved.y + height > area.y
+        saved.x < area.x + area.width &&
+        saved.x + width > area.x &&
+        saved.y < area.y + area.height &&
+        saved.y + height > area.y
       if (visible) Object.assign(state, { x: saved.x, y: saved.y })
     }
     return state
@@ -358,14 +417,7 @@ function createWindow(route = '/editor', { show = true } = {}) {
     mainWindow.webContents.openDevTools()
   }
 
-  // Open external links in the default browser instead of Electron
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http')) {
-      shell.openExternal(url)
-      return { action: 'deny' }
-    }
-    return { action: 'allow' }
-  })
+  containNavigation(mainWindow)
 
   mainWindow.on('closed', () => {
     mainWindow = null
@@ -373,62 +425,29 @@ function createWindow(route = '/editor', { show = true } = {}) {
 }
 
 /**
- * The route the MacroPad window loads: the same `/remote` page a phone gets.
- *
- * `desktop=1` tells that page it is in a window of its own rather than on a
- * phone, so it leaves the display alone instead of going fullscreen.
- */
-const MACROPAD_ROUTE = '/remote?desktop=1'
-
-/**
- * Opens the MacroPad — the touch view — in its own window, or focuses it.
- *
- * A second window rather than a route in the main one, so the macros stay
- * reachable while the editor is open beside them. It shares the editor session
- * and carries no preload because the page talks to the master over the websocket.
+ * Shows the MacroPad, which is the page a phone gets, in a window that can stay next to the editor. `desktop=1` keeps
+ * the page from going fullscreen. It needs no preload script: the page uses nothing but its websocket.
  */
 function openMacroPad() {
-  if (macroPadWindow && !macroPadWindow.isDestroyed()) {
-    if (macroPadWindow.isMinimized()) macroPadWindow.restore()
-    macroPadWindow.show()
-    macroPadWindow.focus()
-    return
+  if (!macroPadWindow) {
+    macroPadWindow = new BrowserWindow({
+      title: 'MacroTouch MacroPad',
+      icon: appIcon,
+      width: 600,
+      height: 480,
+      minWidth: 320,
+      minHeight: 240,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    })
+    macroPadWindow.on('closed', () => (macroPadWindow = null))
+    // The page has a title of its own, which would replace the window's.
+    macroPadWindow.on('page-title-updated', (event) => event.preventDefault())
+    containNavigation(macroPadWindow)
+    macroPadWindow.loadURL(appUrl('/remote?desktop=1'))
   }
-
-  macroPadWindow = new BrowserWindow({
-    width: 600,
-    height: 480,
-    minWidth: 320,
-    minHeight: 240,
-    title: 'MacroTouch MacroPad',
-    icon: appIcon,
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  })
-
-  if (macroPadWindow.setIcon) {
-    macroPadWindow.setIcon(appIcon)
-  }
-
-  // Nuxt sets a document title on navigation; keep the one naming the window.
-  macroPadWindow.on('page-title-updated', (event) => event.preventDefault())
-
-  macroPadWindow.loadURL(appUrl(MACROPAD_ROUTE))
-
-  macroPadWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http')) {
-      shell.openExternal(url)
-      return { action: 'deny' }
-    }
-    return { action: 'allow' }
-  })
-
-  macroPadWindow.on('closed', () => {
-    macroPadWindow = null
-  })
+  if (macroPadWindow.isMinimized()) macroPadWindow.restore()
+  macroPadWindow.show()
+  macroPadWindow.focus()
 }
 
 /** The disabled first line of the tray menu. */
@@ -436,20 +455,29 @@ async function readMasterStatus() {
   const cookie = await deviceCookie().catch(() => undefined)
   if (!cookie) return (await isMasterRunning()) ? 'Running' : 'Server not running'
   return new Promise((resolve) => {
-    const req = http.get({ host: MASTER.host, port: MASTER.httpPort, path: '/api/ip', timeout: 1000, headers: { Cookie: `mt_device=${cookie}` } }, (res) => {
-      let body = ''
-      res.setEncoding('utf8')
-      res.on('data', (chunk) => (body += chunk))
-      res.on('end', () => {
-        if (res.statusCode !== 200) return resolve('Running')
-        try {
-          const [primary] = JSON.parse(body)
-          resolve(primary ? `Running at ${primary.ip}:${MASTER.httpPort}` : 'Running (no network found)')
-        } catch {
-          resolve('Running')
-        }
-      })
-    })
+    const req = http.get(
+      {
+        host: MASTER.host,
+        port: MASTER.httpPort,
+        path: '/api/ip',
+        timeout: 1000,
+        headers: { Cookie: `mt_device=${cookie}` },
+      },
+      (res) => {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => (body += chunk))
+        res.on('end', () => {
+          if (res.statusCode !== 200) return resolve('Running')
+          try {
+            const [primary] = JSON.parse(body)
+            resolve(primary ? `Running at ${primary.ip}:${MASTER.httpPort}` : 'Running (no network found)')
+          } catch {
+            resolve('Running')
+          }
+        })
+      },
+    )
     req.on('timeout', () => req.destroy())
     req.on('error', () => resolve('Server not running'))
   })
@@ -529,8 +557,8 @@ app.whenReady().then(async () => {
   createWindow(await startRoute(), { show: !(startedAtLogin() && desktopSettings.trayEnabled) })
 
   // IPC handlers. Everything else goes to the master over the websocket.
-  ipcMain.handle('settings:getDesktop', () => desktopSettings)
-  ipcMain.handle('settings:updateDesktop', (_event, patch) => {
+  handleFromEditor('settings:getDesktop', () => desktopSettings)
+  handleFromEditor('settings:updateDesktop', (patch) => {
     const allowed = Object.keys(DESKTOP_SETTINGS_DEFAULTS)
     const clean = Object.fromEntries(
       Object.entries(patch ?? {}).filter(([key, value]) => allowed.includes(key) && typeof value === 'boolean'),
@@ -538,16 +566,14 @@ app.whenReady().then(async () => {
     return updateDesktopSettings(clean)
   })
 
-  ipcMain.handle('window:openMacroPad', () => {
-    openMacroPad()
-  })
+  handleFromEditor('window:openMacroPad', () => openMacroPad())
 
   app.on('activate', () => {
     // On macOS, show or re-create the window when the dock icon is clicked
     showWindow()
   })
 
-  ipcMain.handle('dialog:selectExecutable', async () => {
+  handleFromEditor('dialog:selectExecutable', async () => {
     const platform = process.platform
     let defaultPath
     let filters
@@ -578,19 +604,14 @@ app.whenReady().then(async () => {
     return filePaths[0]
   })
 
-  // One dialog cannot pick both.
-  ipcMain.handle('dialog:selectPath', async (_event, kind) => {
-    const folder = kind === 'folder'
-    const { canceled, filePaths } = await dialog.showOpenDialog({
-      title: folder ? 'Select folder' : 'Select file',
-      properties: [folder ? 'openDirectory' : 'openFile'],
-    })
-
-    if (canceled || !filePaths || filePaths.length === 0) {
-      return null
-    }
-
-    return filePaths[0]
+  // On Windows and Linux a dialog can't offer files and folders at once, so the editor has a button for each.
+  handleFromEditor('dialog:selectPath', async (kind) => {
+    const { filePaths } = await dialog.showOpenDialog(
+      kind === 'folder'
+        ? { title: 'Select folder', properties: ['openDirectory'] }
+        : { title: 'Select file', properties: ['openFile'] },
+    )
+    return filePaths[0] ?? null
   })
 })
 

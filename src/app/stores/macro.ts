@@ -24,14 +24,9 @@ import type {
 } from '~~/packages/shared/types'
 import type { ActionResult, ClientToMasterMessage, PluginTestResult, StatePatch } from '~~/packages/shared/protocol'
 import { uuid } from '~~/packages/shared/uuid'
+import { editsToSend, type MasterLayout } from '~/utils/offlineEdits'
 import { applyAssignments, fits, isUnitSpan, planMove, resolveLayout } from '~~/packages/shared/layout'
-import {
-  createMacroScreen,
-  createColor,
-  createDefaultSettings,
-  macroStateSource,
-  nodeLabel,
-} from '~~/packages/shared/types'
+import { createMacroScreen, createColor, createDefaultSettings, nodeLabel } from '~~/packages/shared/types'
 
 const DEFAULT_SETTINGS: MacroSettings = createDefaultSettings()
 
@@ -46,6 +41,9 @@ export const useMacroStore = defineStore('Macro', () => {
   const isApplyingRemoteState = ref(false)
   const isReady = ref(false)
   const actionError = ref<{ message: string } | null>(null)
+
+  /** Why a plugin's browser code doesn't work here, by plugin id. */
+  const pluginUiErrors = ref<Record<string, string>>({})
 
   function reportActionError(message: string) {
     actionError.value = { message }
@@ -93,7 +91,7 @@ export const useMacroStore = defineStore('Macro', () => {
     nodes.value = updatedNodes
   }
 
-  /** Latest live readings of stateful actions, from the master. Controllers only. */
+  /** Latest live readings of stateful actions, from the master. Remotes only. */
   const actionStates = ref<Record<ActionStateKey, ActionStateEntry>>({})
 
   function applyActionState(states: ActionStateEntry[]) {
@@ -102,12 +100,11 @@ export const useMacroStore = defineStore('Macro', () => {
 
   /** The live reading a macro shows, if it has one. */
   function getActionState(macro: Macro): ActionStateEntry | undefined {
-    const source = macroStateSource(macro)
-    return source && actionStates.value[source.key]
+    return macro.stateKey ? actionStates.value[macro.stateKey] : undefined
   }
 
   /**
-   * The screen this controller is showing. The master watches the stateful
+   * The screen this remote is showing. The master watches the stateful
    * actions on it, so it is re-sent after every snapshot: a reconnect wipes
    * the master's record.
    */
@@ -119,16 +116,47 @@ export const useMacroStore = defineStore('Macro', () => {
     if (isReady.value) sendFn.value?.({ type: 'view-screen', screenId })
   }
 
-  const sendFn = ref<((message: ClientToMasterMessage) => void) | null>(null)
+  /** Returns whether the message was sent. */
+  const sendFn = ref<((message: ClientToMasterMessage) => boolean) | null>(null)
+  /** Edits made while the connection was down, in order. */
+  let unsent: ClientToMasterMessage[] = []
+  /** What the master last said it has. The edits above are checked against it when the connection is back. */
+  let confirmed: MasterLayout = { screens: {}, macros: {} }
 
-  function setSendFn(fn: (message: ClientToMasterMessage) => void) {
+  /** Something about saving that the user should know, shown for a while where the connection's state is. */
+  const saveNotice = ref('')
+  /** The master can't write changes to disk. */
+  const saveFailing = ref(false)
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  function showSaveNotice(message: string) {
+    saveNotice.value = message
+    clearTimeout(noticeTimer)
+    noticeTimer = setTimeout(() => (saveNotice.value = ''), 10_000)
+  }
+
+  function setSendFn(fn: (message: ClientToMasterMessage) => boolean) {
     sendFn.value = fn
   }
 
-  /** Send a command to the master. Never called while applying a remote change. */
+  /** Sends an edit, or keeps it until there is a connection. What came from the master doesn't go back to it. */
   function send(message: ClientToMasterMessage) {
     if (isApplyingRemoteState.value || !isReady.value) return
-    sendFn.value?.(message)
+    if (unsent.length || !sendFn.value?.(message)) unsent.push(JSON.parse(JSON.stringify(message)))
+  }
+
+  /** Send a change to a plugin. These don't wait for a connection: by then it could be a different plugin. */
+  function sendPluginChange(message: ClientToMasterMessage) {
+    if (!isReady.value || !sendFn.value?.(message)) showSaveNotice('Not connected, so the plugin was not changed.')
+  }
+
+  /**
+   * Send what was edited while the connection was down. Called once the snapshot of the new connection is in,
+   * which put the master's version on screen; its answers bring the edits back.
+   */
+  function sendUnsent() {
+    const messages = unsent
+    unsent = []
+    for (const message of messages) send(message)
   }
 
   const pending = new Map<
@@ -162,13 +190,13 @@ export const useMacroStore = defineStore('Macro', () => {
     return request({ type: 'install-plugin', requestId: uuid(), files })
   }
   function updatePlugin(pluginId: string, patch: { enabled?: boolean; settings?: Record<string, unknown> }) {
-    send({ type: 'update-plugin', pluginId, ...patch })
+    sendPluginChange({ type: 'update-plugin', pluginId, ...patch })
   }
   function deletePlugin(pluginId: string) {
-    send({ type: 'delete-plugin', pluginId })
+    sendPluginChange({ type: 'delete-plugin', pluginId })
   }
   function setPluginSecrets(pluginId: string, nodeId: string, values: Record<string, string | null>) {
-    send({ type: 'plugin-secrets', pluginId, nodeId, values })
+    sendPluginChange({ type: 'plugin-secrets', pluginId, nodeId, values })
   }
   /** Run a plugin's connection test on one action server. */
   async function testPlugin(nodeId: string, pluginId: string): Promise<PluginTestResult> {
@@ -198,6 +226,17 @@ export const useMacroStore = defineStore('Macro', () => {
   ) {
     isApplyingRemoteState.value = true
 
+    const master: MasterLayout = JSON.parse(
+      JSON.stringify({ screens: state.screens ?? {}, macros: state.macros ?? {} }),
+    )
+    const sendable = editsToSend(unsent, confirmed, master)
+    if (sendable.length < unsent.length)
+      showSaveNotice(
+        'Some changes were left out: the same screen was edited elsewhere while this editor was disconnected.',
+      )
+    unsent = sendable
+    confirmed = master
+
     catalogs.value = snapshotCatalogs ?? {}
     nodes.value = snapshotNodes ?? []
     plugins.value = state.plugins ?? {}
@@ -217,7 +256,6 @@ export const useMacroStore = defineStore('Macro', () => {
         swipeToChangeScreens: state.settings.swipeToChangeScreens ?? DEFAULT_SETTINGS.swipeToChangeScreens,
         hideBlankButtons: state.settings.hideBlankButtons ?? DEFAULT_SETTINGS.hideBlankButtons,
         buttonHaptics: state.settings.buttonHaptics ?? DEFAULT_SETTINGS.buttonHaptics,
-        attemptFullscreen: state.settings.attemptFullscreen ?? DEFAULT_SETTINGS.attemptFullscreen,
         showEditorLabels: state.settings.showEditorLabels ?? DEFAULT_SETTINGS.showEditorLabels,
         showRemoteLabels: state.settings.showRemoteLabels ?? DEFAULT_SETTINGS.showRemoteLabels,
         allowHttp: state.settings.allowHttp ?? DEFAULT_SETTINGS.allowHttp,
@@ -255,59 +293,30 @@ export const useMacroStore = defineStore('Macro', () => {
     }
 
     isApplyingRemoteState.value = false
-    // Ready on snapshot, not on socket open: a command sent before the
-    // handshake completes would be clobbered by the snapshot that follows.
+    // Not before: an edit made earlier would be about a layout that this one just replaced.
     isReady.value = true
     if (viewedScreenId.value) sendFn.value?.({ type: 'view-screen', screenId: viewedScreenId.value })
   }
 
-  /**
-   * Apply a master-authored delta. Mutates only - never sends, or a patch
-   * would echo straight back as a new command.
-   */
+  /** Takes over what the master says has changed, by whichever page. */
   function applyPatch(patch: StatePatch) {
     isApplyingRemoteState.value = true
 
-    if (patch.macros) {
-      for (const [id, macro] of Object.entries(patch.macros)) {
-        if (macro === null) {
-          const { [id]: _removed, ...rest } = macros.value
-          macros.value = rest
-        } else {
-          macros.value[id] = macro
-        }
-      }
-    }
+    for (const kind of ['screens', 'macros'] as const)
+      for (const [id, value] of Object.entries(patch[kind] ?? {}))
+        if (value === null) Reflect.deleteProperty(confirmed[kind], id)
+        else Reflect.set(confirmed[kind], id, JSON.parse(JSON.stringify(value)))
 
-    if (patch.screens) {
-      for (const [id, screen] of Object.entries(patch.screens)) {
-        if (screen === null) {
-          const { [id]: _removed, ...rest } = screens.value
-          screens.value = rest
-        } else {
-          screens.value[id] = screen
-        }
-      }
-    }
-
-    if (patch.plugins) {
-      for (const [id, plugin] of Object.entries(patch.plugins)) {
-        if (plugin === null) {
-          const { [id]: _removed, ...rest } = plugins.value
-          plugins.value = rest
-        } else plugins.value[id] = plugin
-      }
-    }
-
-    if (patch.settings) {
-      settings.value = { ...settings.value, ...patch.settings }
-    }
+    macros.value = withChanges(macros.value, patch.macros)
+    screens.value = withChanges(screens.value, patch.screens)
+    plugins.value = withChanges(plugins.value, patch.plugins)
+    Object.assign(settings.value, patch.settings)
 
     isApplyingRemoteState.value = false
   }
 
   function updateSettings(updated: Partial<MacroSettings>) {
-    settings.value = { ...settings.value, ...updated }
+    Object.assign(settings.value, updated)
     send({ type: 'update-settings', settings: updated })
   }
 
@@ -360,12 +369,9 @@ export const useMacroStore = defineStore('Macro', () => {
     }
 
     screens.value[screen.id] = screen
-    // Macros created alongside the screen are upserted first so the master
-    // never holds a screen referencing a macro it hasn't seen.
-    for (const macroId of new Set(screen.macroRows.flatMap((row) => row.macrosIds).filter(Boolean))) {
-      const macro = macros.value[macroId]
-      if (macro) send({ type: 'upsert-macro', macro })
-    }
+    // Its macros first: the master must not hear of a screen with macros it doesn't have.
+    const placed = new Set(screen.macroRows.flatMap((row) => row.macrosIds))
+    for (const macro of Object.values(macros.value)) if (placed.has(macro.id)) send({ type: 'upsert-macro', macro })
     send({ type: 'upsert-screen', screen })
   }
 
@@ -517,6 +523,11 @@ export const useMacroStore = defineStore('Macro', () => {
     applyActionResult,
     actionError,
     reportActionError,
+    pluginUiErrors,
+    sendUnsent,
+    saveNotice,
+    saveFailing,
+    showSaveNotice,
     actionStates,
     isReady,
     getActionState,
@@ -541,6 +552,14 @@ export const useMacroStore = defineStore('Macro', () => {
     updateSettings,
   }
 })
+
+/** The record with a patch's entries in it. `null` stands for one that is gone. */
+function withChanges<T>(record: Record<string, T>, changes: Record<string, T | null> = {}): Record<string, T> {
+  const gone = Object.keys(changes).some((id) => changes[id] === null)
+  const kept = gone ? Object.fromEntries(Object.entries(record).filter(([id]) => changes[id] !== null)) : record
+  for (const [id, value] of Object.entries(changes)) if (value !== null) kept[id] = value
+  return kept
+}
 
 function resolveScreenId(screenOrScreenId: string | MacroScreen): string {
   return typeof screenOrScreenId === 'string' ? screenOrScreenId : screenOrScreenId.id

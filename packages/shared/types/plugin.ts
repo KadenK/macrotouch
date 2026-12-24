@@ -1,5 +1,5 @@
 import type { OSPlatform } from '../platform'
-import { isStateKind, type ActionStateInfo, type ActionStateKind } from './action'
+import { isElementName, isStateKind, type ActionStateInfo, type ActionStateKind } from './action'
 import type { Color } from './common'
 import { isPowerBehaviorInfo, type PowerBehaviorInfo } from './power'
 
@@ -195,6 +195,9 @@ export type PluginFiles = Record<string, string>
 /** Limits the master and every action server enforce on a {@link PluginFiles}. */
 export const PLUGIN_PACKAGE_LIMITS = { maxFiles: 500, maxTotalBytes: 20 * 1024 * 1024 } as const
 
+/** Names Windows keeps for devices, with any extension. */
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i
+
 /**
  * A relative path that stays inside the package: no absolute paths, drive
  * letters, backslashes, `.`/`..` segments, or empty segments.
@@ -203,6 +206,13 @@ export function isSafePluginPath(relPath: string): boolean {
   if (!relPath || relPath.length > 512 || relPath.includes('\\') || relPath.includes('\0')) return false
   if (relPath.startsWith('/') || /^[a-zA-Z]:/.test(relPath)) return false
   return relPath.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+}
+
+/** Whether Windows can have a file by this name too. Asked of new packages, as any may end up on any computer. */
+export function isPortablePluginPath(relPath: string): boolean {
+  // eslint-disable-next-line no-control-regex -- Windows refuses them
+  if (/[<>:"|?*\x00-\x1f]/.test(relPath)) return false
+  return relPath.split('/').every((part) => !/[. ]$/.test(part) && !WINDOWS_DEVICE.test(part))
 }
 
 /** One installed (non-built-in) plugin, as the master records it in {@link MacroState.plugins}. */
@@ -529,7 +539,7 @@ export function isFaceManifest(value: unknown): value is PluginFaceManifest {
     (!!s &&
       typeof s === 'object' &&
       typeof (s as PluginFaceSetting).id === 'string' &&
-      typeof (s as PluginFaceSetting).element === 'string' &&
+      isElementName((s as PluginFaceSetting).element) &&
       ((s as PluginFaceSetting).label === undefined || typeof (s as PluginFaceSetting).label === 'string'))
   const isLabelledList = (list: unknown) =>
     list === undefined ||
@@ -537,7 +547,7 @@ export function isFaceManifest(value: unknown): value is PluginFaceManifest {
   return (
     typeof face.id === 'string' &&
     typeof face.label === 'string' &&
-    typeof face.element === 'string' &&
+    isElementName(face.element) &&
     (face.icon === undefined || typeof face.icon === 'string') &&
     (face.settings === undefined || (Array.isArray(face.settings) && face.settings.every(isSetting))) &&
     (face.accepts === undefined ||
@@ -560,7 +570,7 @@ export interface PluginPowerBehaviorManifest extends PowerBehaviorInfo {
 
 /** Checks a power behavior manifest's shape (it comes from an uploaded package). */
 export function isPluginPowerBehaviorManifest(value: unknown): value is PluginPowerBehaviorManifest {
-  return isPowerBehaviorInfo(value) && typeof (value as { element?: unknown }).element === 'string'
+  return isPowerBehaviorInfo(value) && isElementName((value as { element?: unknown }).element)
 }
 
 /** One choice of an action setting, listed by the action or supplied by the plugin at runtime (`list-options`). */
@@ -611,6 +621,10 @@ export function validatePluginFiles(files: unknown): { ok: true; totalBytes: num
     totalBytes += (data.length / 4) * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
     if (totalBytes > PLUGIN_PACKAGE_LIMITS.maxTotalBytes) return { ok: false, error: 'Package is too large' }
   }
+  // `lib` as a file and `lib/x.mjs` can't both be written.
+  for (const name of folded)
+    for (let end = name.lastIndexOf('/'); end > 0; end = name.lastIndexOf('/', end - 1))
+      if (folded.has(name.slice(0, end))) return { ok: false, error: `Both a file and a folder: ${name.slice(0, end)}` }
   if (!folded.has('package.json') || !(files as Record<string, unknown>)['package.json'])
     return { ok: false, error: 'Package has no package.json at its root' }
   return { ok: true, totalBytes }

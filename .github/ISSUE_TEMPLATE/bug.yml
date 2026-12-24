@@ -1,0 +1,45 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      placeholder: |
+        1. Add a macro with …
+        2. Tap it on …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MacroTouch version
+      description: Or the commit, for a checkout.
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: Computer
+      placeholder: Windows 11, macOS 26, Fedora 44 (GNOME, Wayland) …
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Remote device and browser
+      description: If the problem is on a phone, tablet, or other.
+      placeholder: iPad, Safari 26, Raspberry Pi Kiosk, …
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output
+      description: Start MacroTouch from a terminal to see it. Take out setup codes, tokens and addresses you don't want to share.
+      render: text

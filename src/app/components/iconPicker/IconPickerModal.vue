@@ -24,6 +24,7 @@
     <IconPickerGrid
       v-if="tab === IconSource.Library"
       :icons="filteredIcons"
+      :empty-text="loadError || (icons.length ? 'No icons found' : 'Loading…')"
       @select="choose({ source: IconSource.Library, value: $event })"
     />
 
@@ -114,7 +115,7 @@ const TABS = [
 ] as const
 const ACCEPT = IMAGE_LIMITS.mimeTypes.join(',')
 
-const { loadIcons, searchIcons, icons } = useIconData()
+const { loadIcons, loadError, searchIcons, icons } = useIconData()
 const tab = ref<IconSource>(IconSource.Library)
 const searchQuery = ref('')
 const filteredIcons = computed(() => (searchQuery.value.trim() ? searchIcons(searchQuery.value) : icons.value))
@@ -241,7 +242,7 @@ async function done() {
 
 .upload-error {
   margin: 0;
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: var(--text-sm);
 }
 

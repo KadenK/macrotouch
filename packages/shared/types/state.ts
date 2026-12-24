@@ -13,7 +13,6 @@ export interface MacroSettings {
   hideBlankButtons: boolean
   /** Vibrate phone on button press. */
   buttonHaptics: boolean
-  attemptFullscreen: boolean
   /** Show macro names under the buttons in the editor. */
   showEditorLabels: boolean
   /** Show macro names under the buttons on the remote. */
@@ -31,7 +30,6 @@ export function createDefaultSettings(): MacroSettings {
     swipeToChangeScreens: true,
     hideBlankButtons: true,
     buttonHaptics: true,
-    attemptFullscreen: true,
     showEditorLabels: false,
     showRemoteLabels: false,
     allowHttp: false,

@@ -1,18 +1,21 @@
+import { createHash } from 'crypto'
 import fs from 'fs'
 import type http from 'http'
 import path from 'path'
+import { pipeline } from 'stream'
 import type { PluginRegistry } from './plugin-registry'
 import { ImageError, bakedContentType, originalContentType, type MacroImages } from './macro-images'
 import { BAKED_FILE_RE, IMAGE_ID_RE } from './image-ids'
 import { IMAGE_LIMITS } from '../../packages/shared/types/macro'
 import { isSafePluginPath } from '../../packages/shared/types/plugin'
 import type { PairingService } from './pairing'
-import type { DeviceStore } from './devices'
+import type { DeviceRecord, DeviceStore } from './devices'
 import { cookieSecret, deviceCookies, deviceInfo, validOrigin } from './devices'
+import { iconData, iconNames } from './icons'
 import { listAddresses } from './addresses'
 import { BackupError, MAX_BACKUP_BYTES, type Backups } from './backup'
 import { createDevUi } from './dev-ui'
-import { createSharedPort, isEncrypted, isLoopback, type UpgradeHandler } from './shared-port'
+import { createSharedPort, isEncrypted, isLoopback, requestPath, type UpgradeHandler } from './shared-port'
 import type { TlsIdentity } from './tls-identity'
 
 /**
@@ -23,7 +26,7 @@ import type { TlsIdentity } from './tls-identity'
  * Pages and user data are gated on the `mt_device` cookie, by the role of the
  * device record behind it, never by the request's address: `/editor/*` needs an
  * editor, `/remote` a remote or editor, and `/` sends a paired device to its
- * page. Built assets and plugin code stay open.
+ * page. Built assets, icons and plugin code stay open.
  *
  * The port answers HTTP and HTTPS. Unless the user allows otherwise, another
  * device on plain HTTP gets only `/connect`, the page that moves it to HTTPS, so
@@ -108,6 +111,7 @@ export function startHttpServer(
     allowHttp,
     backups,
     onUpgrade,
+    maySeeImage,
   }: {
     devices: DeviceStore
     pairing: PairingService
@@ -119,19 +123,33 @@ export function startHttpServer(
     backups: Backups
     /** Takes the websockets opened on `/ws`: a browser that accepted this port's certificate may not accept another's. */
     onUpgrade: UpgradeHandler
+    /** Whether a device may load the baked image `<id>-<rev>`. */
+    maySeeImage: (device: DeviceRecord, bake: string) => boolean
   },
 ) {
   const root = path.resolve(staticDir)
   const devUi = process.env.MACROTOUCH_DEV_UI ? createDevUi(process.env.MACROTOUCH_DEV_UI) : undefined
 
+  /** A file that vanishes, or a reader that leaves, ends this response and nothing else. */
+  const stream = (file: string, res: http.ServerResponse) =>
+    pipeline(fs.createReadStream(file), res, (error) => {
+      if (error && (error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE')
+        console.warn(`[HTTP] could not send ${file}:`, error.message)
+    })
+
   const sendFile = (res: http.ServerResponse, filePath: string, headOnly: boolean) => {
     const ext = path.extname(filePath).toLowerCase()
-    res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream' })
+    // The build names these after their content. The rest (the page itself above all) may change with an update.
+    const named = path.dirname(filePath) === path.join(root, '_nuxt')
+    res.writeHead(200, {
+      'Content-Type': MIME[ext] ?? 'application/octet-stream',
+      'Cache-Control': named ? 'public, max-age=31536000, immutable' : 'no-cache',
+    })
     if (headOnly) {
       res.end()
       return
     }
-    fs.createReadStream(filePath).pipe(res)
+    stream(filePath, res)
   }
 
   const sendImage = (res: http.ServerResponse, file: string, contentType: string, cache: string, headOnly: boolean) => {
@@ -148,7 +166,7 @@ export function startHttpServer(
         ...IMAGE_SAFETY,
       })
       if (headOnly) res.end()
-      else fs.createReadStream(file).pipe(res)
+      else stream(file, res)
     })
   }
 
@@ -156,8 +174,9 @@ export function startHttpServer(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     pathname: string,
-    isEditor: () => boolean,
+    device: DeviceRecord,
   ) => {
+    const isEditor = () => device.role === 'editor'
     const method = req.method ?? 'GET'
     try {
       if (method === 'OPTIONS') {
@@ -209,11 +228,15 @@ export function startHttpServer(
       const baked = pathname.startsWith('/macro-images/baked/') && BAKED_FILE_RE.exec(pathname.slice(20))
       if (baked) {
         const [, id, rev, ext] = baked
+        if (!maySeeImage(device, `${id}-${rev}`)) {
+          res.writeHead(404, IMAGE_CORS).end()
+          return
+        }
         sendImage(
           res,
           images.bakedFile(id!, rev!, ext!),
           bakedContentType(ext!),
-          'public, max-age=31536000, immutable',
+          'private, max-age=31536000, immutable',
           headOnly,
         )
         return
@@ -270,8 +293,30 @@ export function startHttpServer(
     }
   }
 
+  /** `/icons/names.json`, and `/icons/<set>.json?icons=<name>,<name>` as the Iconify API has it. */
+  const handleIconRequest = async (req: http.IncomingMessage, res: http.ServerResponse, pathname: string) => {
+    try {
+      const prefix = /^\/icons\/([a-z0-9-]+)\.json$/.exec(pathname)?.[1]
+      const names = new URL(req.url ?? '/', 'http://localhost').searchParams.get('icons')?.split(',') ?? []
+      const body = prefix === 'names' ? await iconNames() : prefix && (await iconData(prefix, names))
+      if (!body) return sendJson(res, 404, { error: 'not-found' })
+      // An update can bring other icons, so the browser asks each time whether its copy is still good.
+      const etag = `"${createHash('sha1').update(JSON.stringify(body)).digest('base64url')}"`
+      const headers = { 'Cache-Control': 'no-cache', ETag: etag }
+      if (req.headers['if-none-match'] === etag) res.writeHead(304, headers).end()
+      else sendJson(res, 200, body, headers)
+    } catch (error) {
+      console.error('[HTTP] could not read the icons:', error)
+      sendJson(res, 500, { error: 'Internal error' })
+    }
+  }
+
   const handle: http.RequestListener = (req, res) => {
-    const { pathname } = new URL(req.url ?? '/', 'http://localhost')
+    const pathname = requestPath(req)
+    if (pathname === undefined) {
+      res.writeHead(400).end()
+      return
+    }
     const secret = cookieSecret(req.headers.cookie)
     const device = devices.authenticate(secret)
     const isEditor = () => device?.role === 'editor'
@@ -311,7 +356,7 @@ export function startHttpServer(
       return
     }
     if (pathname === '/api/pair/complete' && req.method === 'POST') {
-      if (!validOrigin(req.headers.origin, req.headers.host)) {
+      if (!validOrigin(req.headers.origin, req.headers.host, port)) {
         sendJson(res, 403, { error: 'bad-origin' })
         return
       }
@@ -331,7 +376,10 @@ export function startHttpServer(
           return
         }
         sendJson(res, 200, { device: deviceInfo(result.record) }, { 'Set-Cookie': cookie(result.secret) })
-      })()
+      })().catch((error) => {
+        console.error('[HTTP] could not complete pairing:', error)
+        if (!res.headersSent) sendJson(res, 500, { error: 'pair-failed' })
+      })
       return
     }
     if (pathname === '/api/ip' && req.method === 'GET') {
@@ -345,21 +393,21 @@ export function startHttpServer(
       return
     }
     if (pathname === '/api/backup' && (req.method === 'GET' || req.method === 'POST')) {
-      if (!validOrigin(req.headers.origin, req.headers.host)) sendJson(res, 403, { error: 'bad-origin' })
+      if (!validOrigin(req.headers.origin, req.headers.host, port)) sendJson(res, 403, { error: 'bad-origin' })
       else if (!isEditor()) sendJson(res, 401, { error: 'not-paired' })
       else void handleBackupRequest(req, res)
       return
     }
     if (pathname.startsWith('/api/macro-image') || pathname.startsWith('/macro-images/')) {
-      if (!validOrigin(req.headers.origin, req.headers.host)) {
+      if (!validOrigin(req.headers.origin, req.headers.host, port)) {
         sendJson(res, 403, { error: 'bad-origin' })
         return
       }
-      if (pathname.startsWith('/macro-images/baked/') ? !isBrowser() : !isEditor()) {
+      if (!device || (pathname.startsWith('/macro-images/baked/') ? !isBrowser() : !isEditor())) {
         sendJson(res, 401, { error: 'not-paired' })
         return
       }
-      void handleImageRequest(req, res, pathname, isEditor)
+      void handleImageRequest(req, res, pathname, device)
       return
     }
     if (pathname.startsWith('/api/')) {
@@ -370,6 +418,11 @@ export function startHttpServer(
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405).end()
+      return
+    }
+
+    if (pathname.startsWith('/icons/')) {
+      void handleIconRequest(req, res, pathname)
       return
     }
 
@@ -459,7 +512,7 @@ export function startHttpServer(
         sendFile(res, candidate, headOnly)
         return
       }
-      // Client-side routes (/home, /screen, ...) all load the app shell.
+      // Client-side routes (/editor/devices, /remote, ...) all load the app shell.
       const index = path.join(root, 'index.html')
       if (page && fs.existsSync(index)) {
         sendFile(res, index, headOnly)
@@ -469,8 +522,19 @@ export function startHttpServer(
     })
   }
 
-  const server = createSharedPort(identity, handle, (req, socket, head) => {
-    if (new URL(req.url ?? '/', 'http://localhost').pathname === '/ws') onUpgrade(req, socket, head)
+  /** Whatever goes wrong with one request must not stop the server for everyone. */
+  const handleSafely: http.RequestListener = (req, res) => {
+    try {
+      handle(req, res)
+    } catch (error) {
+      console.error('[HTTP] request failed:', error)
+      if (!res.headersSent) res.writeHead(500)
+      res.end()
+    }
+  }
+
+  const server = createSharedPort(identity, handleSafely, (req, socket, head) => {
+    if (requestPath(req) === '/ws') onUpgrade(req, socket, head)
     else if (devUi) devUi.upgrade(req, socket, head)
     else socket.destroy()
   })

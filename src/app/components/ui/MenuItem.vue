@@ -32,6 +32,6 @@ defineProps<{
 }
 
 .menu-item--danger {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 </style>

@@ -22,7 +22,7 @@ const exe = path.resolve(process.argv[2])
 const resources = path.join(path.dirname(exe), ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources']))
 const appRoot = path.join(resources, 'app')
 const entry = path.join(appRoot, '.out', 'master', 'index.mjs')
-for (const file of [exe, entry]) {
+for (const file of [exe, entry, ...['LICENSE', 'THIRD_PARTY_NOTICES.md'].map((name) => path.join(appRoot, name))]) {
   if (!existsSync(file)) {
     console.error(`Not found: ${file}`)
     process.exit(1)
@@ -124,6 +124,7 @@ async function acceptsImage() {
 const checks = {
   'server responds': () => responds('/api/health'),
   'web app is served': () => responds('/'),
+  'icons are served': () => responds('/icons/ic.json?icons=baseline-home'),
   'server responds over HTTPS': respondsSecurely,
   'custom image is accepted': acceptsImage,
   // Written once the master has enrolled it.

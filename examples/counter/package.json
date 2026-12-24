@@ -1,0 +1,42 @@
+{
+  "name": "macrotouch-plugin-counter",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm build:server && pnpm build:ui",
+    "build:server": "esbuild src/index.ts --bundle --format=esm --platform=node --outfile=server.mjs",
+    "build:ui": "esbuild src/ui.ts --bundle --format=esm --outfile=ui.mjs",
+    "check": "tsc && pnpm build && macrotouch-plugin check",
+    "pack:plugin": "pnpm build && macrotouch-plugin pack"
+  },
+  "devDependencies": {
+    "@macrotouch/plugin-sdk": "^0.2.0",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^6.0.3"
+  },
+  "macrotouch": {
+    "id": "counter",
+    "label": "Counter",
+    "icon": "ic:baseline-exposure-plus-1",
+    "apiVersion": 1,
+    "server": "server.mjs",
+    "ui": "ui.mjs",
+    "settings": [{ "key": "goal", "label": "Goal", "type": "number" }],
+    "actions": {
+      "count": { "description": "Add to a count that is kept between restarts" }
+    },
+    "faces": [
+      {
+        "id": "digits",
+        "label": "Digits",
+        "element": "counter-digits",
+        "icon": "ic:baseline-pin",
+        "accepts": ["text"],
+        "settings": ["colors", { "id": "width", "label": "Digits shown", "element": "counter-width" }]
+      }
+    ]
+  }
+}

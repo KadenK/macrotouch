@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { TLSSocket } from 'node:tls'
 import { X509Certificate } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
 import WebSocket from 'ws'
 import { getPlatform } from '../../packages/shared/platform'
 import {
@@ -80,11 +80,7 @@ function saveCredential(credential: Credential) {
     writeFileSync(temp, JSON.stringify(credential), { mode: 0o600, flag: 'wx' })
     renameSync(temp, credentialFile)
   } finally {
-    try {
-      unlinkSync(temp)
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
+    rmSync(temp, { force: true })
   }
 }
 
@@ -203,15 +199,22 @@ export function connectToMaster(
       enrolling = false
       resendHello()
     } else if (message.type === 'error') {
-      const error = (message as { error?: { code?: string } }).error
+      const error = (message as { error?: { code?: string; message?: string } }).error
       if (error?.code === 'not-paired' || error?.code === 'revoked' || error?.code === 'wrong-role') {
         try {
-          unlinkSync(credentialFile)
+          // Unless another process on this computer has enrolled since and saved its own.
+          if (readCredential()?.secret === credential?.secret) rmSync(credentialFile, { force: true })
         } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
-            console.error('Failed to delete action server credential', err)
+          console.error('Failed to delete action server credential', err)
         }
         console.error(`Action server credential rejected: ${error.code}. Enroll again.`)
+        process.exit(78)
+      }
+      if (error?.code === 'node-id-taken') {
+        console.error(
+          `Not enrolled: ${error.message}. If that is this computer, remove it under Devices in the editor and run this again. ` +
+            `If this computer's files were copied from it, delete ${path.join(resolveDataRoot(), 'node-id')} and run this again.`,
+        )
         process.exit(78)
       }
       if (error?.code === 'pair-failed' && enrolling) {
@@ -228,11 +231,28 @@ export function connectToMaster(
       stepRuns.delete(result.requestId)
     } else if (message.type === 'plugin-sync' || message.type === 'plugin-secrets') {
       const received = message as PluginSync | PluginSecrets
+      const from = socket
       queue = queue
         .then(async () => {
-          if (received.type === 'plugin-sync') await host.sync(received.plugins, received.disabled)
-          else if (received.nodeId === nodeId || received.nodeId === 'all')
-            await host.updateSecrets(received.pluginId, received.values)
+          if (received.type === 'plugin-sync') return host.sync(received.plugins, received.disabled)
+          if (received.nodeId !== nodeId && received.nodeId !== 'all') return
+          let saved = false
+          // The master keeps them until it hears that they are saved.
+          const answer = () => {
+            const outcome = saved
+              ? ({ ok: true } as const)
+              : ({ ok: false, error: { code: 'plugin-error', message: 'Could not save the secrets' } } as const)
+            if (received.requestId && from.readyState === WebSocket.OPEN)
+              from.send(JSON.stringify({ type: 'action-result', requestId: received.requestId, ...outcome }))
+          }
+          try {
+            await host.updateSecrets(received.pluginId, received.values, () => {
+              saved = true
+              answer()
+            })
+          } finally {
+            if (!saved) answer()
+          }
         })
         .catch(() => console.warn('Plugin update failed'))
     } else if (message.type === 'test-plugin') {
@@ -335,7 +355,7 @@ export function connectToMaster(
     })
     current.on('close', () => {
       clearTimeout(silence)
-      if (closing) process.exit(0)
+      if (closing) return
       // The master forgets what it asked for with the connection, and asks again on the next one.
       onWatch({ type: 'watch-actions', actions: [] })
       for (const [requestId, settle] of stepRuns)
@@ -395,10 +415,7 @@ export function connectToMaster(
     close: () => {
       closing = true
       clearTimeout(retryTimer)
-      if (socket.readyState !== WebSocket.OPEN) process.exit(0)
       socket.close()
-      // The other end may be gone and never answer.
-      setTimeout(() => process.exit(0), 1000).unref()
     },
   }
 }

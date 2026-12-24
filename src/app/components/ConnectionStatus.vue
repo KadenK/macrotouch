@@ -1,95 +1,83 @@
 <template>
-  <transition name="connection-fade">
-    <div
-      v-if="message"
-      class="connection-banner"
-      :class="[`connection-banner--${tone}`, { 'connection-banner--inline': inline }]"
-      role="status"
-      aria-live="polite"
-    >
-      {{ message }}
-    </div>
-  </transition>
+  <Transition name="fade">
+    <div v-if="text" class="connection" :class="{ inline, lost }" role="status">{{ text }}</div>
+  </Transition>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useWebSocket } from '~/composables/useWebSocket'
+import { useMacroStore } from '~/stores/macro'
+import { REFUSALS } from '~/utils/refusals'
 
 /**
- * Says when the layout on screen is no longer backed by a live connection.
- *
- * Nothing is shown while connected, or during the first connect — a banner on
- * every page load would be noise. It appears once a retry is pending, which is
- * the first moment the displayed state can actually be stale.
- *
- * A refused device is left out: NotPaired already covers the screen with
- * the reason and what to do about it, and a banner underneath would say the
- * same thing twice.
+ * A line of text while what is on screen may be out of date or isn't being saved. It says nothing as the page first
+ * connects, when there is nothing old to see yet.
  */
 defineProps<{
-  /** Sit in the normal flow (e.g. inside a header) instead of floating over the page. */
+  /** In a header, for example. Otherwise it floats at the top of the page. */
   inline?: boolean
 }>()
 
 const { status, fatalError } = useWebSocket()
+const store = useMacroStore()
 
-// The codes NotPaired shows a full-page message for.
-const NOT_PAIRED_CODES = new Set(['not-paired', 'revoked', 'bad-origin', 'wrong-role'])
+const lost = computed(() => status.value === 'offline')
 
-const message = computed(() => {
-  if (fatalError.value && NOT_PAIRED_CODES.has(fatalError.value.code)) return ''
-  if (status.value === 'offline') {
-    return fatalError.value ? `Disconnected: ${fatalError.value.message}` : 'Disconnected from Server.'
-  }
+const text = computed(() => {
+  const error = fatalError.value
+  // NotPaired covers the page and explains it.
+  if (error && REFUSALS[error.code]) return ''
+  if (lost.value) return error ? `Disconnected: ${error.message}` : 'Disconnected from Server.'
   if (status.value === 'reconnecting') return 'Reconnecting… showing the last known layout.'
-  return ''
+  if (store.saveNotice) return store.saveNotice
+  return store.saveFailing ? 'Changes are not being saved. Is the disk full?' : ''
 })
-
-const tone = computed(() => (status.value === 'offline' ? 'fatal' : 'warning'))
 </script>
 
 <style lang="postcss" scoped>
-.connection-banner {
+.connection {
   position: fixed;
+  z-index: 10000;
   top: 0.75rem;
   left: 50%;
-  transform: translateX(-50%);
+  translate: -50%;
   max-width: 90vw;
   padding: 0.5rem 1rem;
   border-radius: var(--radius-pill);
+  background: var(--color-warning);
+  color: #fff;
   font-size: 0.85rem;
   text-align: center;
-  color: #fff;
-  /* The controller fills the viewport, so this floats over it without
-     swallowing taps meant for a macro. */
-  z-index: 10000;
+  /* There can be macros under it, and those still have to work. */
   pointer-events: none;
+
+  &.lost {
+    background: var(--color-danger);
+  }
+
+  &.inline {
+    /* A header on a phone has no room for it. */
+    top: 4rem;
+    width: max-content;
+
+    @media (min-width: 721px) {
+      position: static;
+      flex: none;
+      width: auto;
+      translate: none;
+      white-space: nowrap;
+    }
+  }
 }
 
-.connection-banner--inline {
-  position: static;
-  transform: none;
-  z-index: auto;
-  flex-shrink: 0;
-  white-space: nowrap;
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.18s;
 }
 
-.connection-banner--warning {
-  background: var(--color-warning);
-}
-
-.connection-banner--fatal {
-  background: var(--color-danger);
-}
-
-.connection-fade-enter-active,
-.connection-fade-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.connection-fade-enter-from,
-.connection-fade-leave-to {
+.fade-enter-from,
+.fade-leave-to {
   opacity: 0;
 }
 </style>

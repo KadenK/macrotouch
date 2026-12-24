@@ -1,4 +1,4 @@
-import { ActionType, defineAction } from '../../../plugin-sdk'
+import { ActionType, defineAction } from '../../../plugin-sdk/index'
 
 const action = defineAction({
   id: 'shellCommand',

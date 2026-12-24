@@ -1,20 +1,8 @@
-import { ActionType, defineAction, type Parameters } from '../../../plugin-sdk'
+import { ActionType, defineAction, type Parameters } from '../../../plugin-sdk/index'
 import { sendLinuxInput } from '../utils/linuxInput'
+import { escapeSendKeys, sendKeys } from '../utils/sendKeys'
 
 const escapeAppleScriptText = (text: string) => text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')
-
-const escapeWindowsSendKeys = (text: string) => {
-  // SendKeys interprets braces; double them for literals.
-  return text
-    .replace(/\{/g, '{{}')
-    .replace(/\}/g, '{}}')
-    .replace(/\^/g, '^^')
-    .replace(/%/g, '%%')
-    .replace(/~/g, '{~}')
-    .replace(/\+/g, '{+}')
-    .replace(/\(/g, '{(}')
-    .replace(/\)/g, '{)}')
-}
 
 const getText = (parameters: Parameters): string => {
   const text = parameters?.text
@@ -41,9 +29,7 @@ const action = defineAction({
       await ctx.spawn('osascript', ['-e', script])
     },
     win32: async (parameters, ctx) => {
-      const sequence = escapeWindowsSendKeys(getText(parameters))
-      const command = `[void][System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms'); [System.Windows.Forms.SendKeys]::SendWait('${sequence.replace(/'/g, "''")}')`
-      await ctx.spawn('powershell', ['-NoProfile', '-Command', command])
+      await sendKeys(ctx, escapeSendKeys(getText(parameters)))
     },
     linux: async (parameters, ctx) => {
       const text = getText(parameters)

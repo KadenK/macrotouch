@@ -1,7 +1,7 @@
-import { exec as execChild, spawn as spawnChild, type ChildProcess } from 'node:child_process'
+import { exec as execChild, spawn as spawnChild, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import path from 'node:path'
 import { getDefaultShell, getPlatform } from '../../packages/shared/platform'
-import type { ActionContext, PluginContext } from '../../packages/plugin-sdk'
+import type { ActionContext, PluginContext } from '../../packages/plugin-sdk/index'
 import { inspect } from 'node:util'
 import { redactSecrets } from './redact'
 import type { PluginManifest } from '../../packages/shared/types/plugin'
@@ -49,14 +49,14 @@ export function createContext(manifest: PluginManifest, dataRoot: string): Plugi
     },
     exec: (command) =>
       new Promise((resolve, reject) => {
-        execChild(command, { shell: getDefaultShell() }, (error, stdout, stderr) => {
+        execChild(command, { shell: getDefaultShell(), windowsHide: true }, (error, stdout, stderr) => {
           if (error) reject(Object.assign(error, { stdout, stderr }))
           else resolve(stdout)
         })
       }),
     spawn: (command, args) =>
       new Promise((resolve, reject) => {
-        collectOutput(spawnChild(command, args, { shell: false }), resolve, reject)
+        collectOutput(spawnChild(command, args, { shell: false, windowsHide: true }), resolve, reject)
       }),
   }
 }
@@ -70,7 +70,10 @@ export function createRunContext(
   const track = (child: ChildProcess) => {
     const kill = () => {
       if (child.pid && process.platform === 'win32') {
-        const killer = spawnChild('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' })
+        const killer = spawnChild('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        })
         killer.on('error', () => child.kill('SIGKILL'))
         return
       }
@@ -88,26 +91,28 @@ export function createRunContext(
     child.once('close', () => signal.removeEventListener('abort', kill))
     if (signal.aborted) kill()
   }
-  const run = (command: string, args: string[], windowsVerbatimArguments = false) =>
+  const start = (command: string, args: string[], options: SpawnOptions = {}) =>
     new Promise<string>((resolve, reject) => {
-      if (signal.aborted) return reject(new Error('Action timed out'))
+      signal.throwIfAborted()
       const child = spawnChild(command, args, {
+        ...options,
         shell: false,
         detached: process.platform !== 'win32',
-        windowsVerbatimArguments,
+        windowsHide: true,
       })
       track(child)
       collectOutput(child, resolve, reject)
     })
-  const runContext: ActionContext = {
+  return {
     ...ctx,
+    signal,
     runSteps,
-    // cmd.exe ignores Node's quoting.
-    exec: (command) =>
-      process.platform === 'win32'
-        ? run(getDefaultShell(), ['/d', '/s', '/c', `"${command}"`], true)
-        : run(getDefaultShell(), ['-c', command]),
-    spawn: (command, args) => run(command, args),
+    exec: (command) => {
+      const shell = getDefaultShell()
+      if (process.platform !== 'win32') return start(shell, ['-c', command])
+      // With `/s`, cmd takes all between the outer quotes as it is. Node would put its own quotes and backslashes in.
+      return start(shell, ['/d', '/s', '/c', `"${command}"`], { windowsVerbatimArguments: true })
+    },
+    spawn: (command, args) => start(command, args),
   }
-  return runContext
 }

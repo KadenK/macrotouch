@@ -6,7 +6,8 @@ views "4. Flows" {
 
     alt {
       when 'start on login, no tray' {
-        os -> macrotouch.master.gateway 'starts master'
+        os -> macrotouch.electron 'starts desktop app (editor window)'
+        macrotouch.electron -> macrotouch.master.gateway 'starts master if not running'
       }
       when 'start on login, tray icon' {
         os -> macrotouch.electron 'starts desktop app (tray only)'

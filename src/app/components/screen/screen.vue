@@ -30,16 +30,21 @@
         class="grid-item"
         :style="areaStyle(cell)"
         @resize-start="(event, edges) => startResize(cell, event, edges)"
+        @nudge="(by, resize) => nudge(cell, by, resize)"
       />
       <!-- Where a dragged or resized macro would land. -->
       <div v-if="preview" class="area-preview" :style="areaStyle(preview)" />
     </template>
     <div v-else class="no-screen">No screen found.</div>
+    <template v-if="editable">
+      <span id="macro-keys" hidden>Arrow keys move it, and with Shift resize it.</span>
+      <span class="visually-hidden" role="status">{{ announcement }}</span>
+    </template>
   </div>
 </template>
 
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMacroStore } from '~/stores/macro'
 import MacroCell from '../macro/MacroCell.vue'
@@ -200,6 +205,34 @@ function clearDrag() {
   dropArea.value = null
 }
 
+/* ------------------------------------------------------------------ keyboard */
+
+const announcement = ref('')
+
+/** Moves a macro by one cell, or its bottom-right corner, if there is room. The focus goes with it. */
+async function nudge(cell: GridCell, by: Position, resize: boolean) {
+  const current = screen.value
+  if (!props.editable || !current || resizing.value) return
+  const from = { row: cell.row, column: cell.column }
+  if (resize) {
+    const span = { rows: cell.rows, columns: cell.columns }
+    const corner = { row: cell.row + cell.rows - 1 + by.row, column: cell.column + cell.columns - 1 + by.column }
+    if (corner.row < cell.row || corner.column < cell.column) return
+    const edges = by.row ? { bottom: true } : { right: true }
+    const next = resizeRect(current, macros.value, cell.macroId, { anchor: from, span }, edges, corner)
+    if (next.span.rows === span.rows && next.span.columns === span.columns) return
+    store.resizeMacro(props.screenId, from, next.span, next.anchor)
+    announcement.value = `${next.span.rows} by ${next.span.columns} cells`
+    return
+  }
+  const to = { row: cell.row + by.row, column: cell.column + by.column }
+  if (to.row < 0 || to.column < 0 || !planMove(current, macros.value, from, to)) return
+  store.moveMacro(props.screenId, from, to)
+  announcement.value = `Row ${to.row + 1}, column ${to.column + 1}`
+  await nextTick()
+  gridEl.value?.querySelector<HTMLElement>(`[data-row="${to.row}"][data-column="${to.column}"] .macro`)?.focus()
+}
+
 /* -------------------------------------------------------------------- resize */
 
 const resizing = ref<{
@@ -276,8 +309,8 @@ const preview = computed<Area | null>(() => {
   --padding: 0.75rem;
   --columns: 1;
   --rows: 1;
-  --available-width: calc(100vw - 2 * var(--padding) - (var(--columns) - 1) * var(--gap));
-  --available-height: calc(100vh - 2 * var(--padding) - (var(--rows) - 1) * var(--gap));
+  --available-width: calc(var(--view-width, 100vw) - 2 * var(--padding) - (var(--columns) - 1) * var(--gap));
+  --available-height: calc(var(--view-height, 100vh) - 2 * var(--padding) - (var(--rows) - 1) * var(--gap));
   --cell-size: min(calc(var(--available-width) / var(--columns)), calc(var(--available-height) / var(--rows)));
 
   display: grid;
@@ -286,8 +319,8 @@ const preview = computed<Area | null>(() => {
   border-radius: 12px;
   width: calc(var(--cell-size) * var(--columns) + (var(--columns) - 1) * var(--gap) + 2 * var(--padding));
   height: calc(var(--cell-size) * var(--rows) + (var(--rows) - 1) * var(--gap) + 2 * var(--padding));
-  max-width: 100vw;
-  max-height: 100vh;
+  max-width: var(--view-width, 100vw);
+  max-height: var(--view-height, 100vh);
   min-width: 0;
   min-height: 0;
   margin: auto;
@@ -326,6 +359,15 @@ const preview = computed<Area | null>(() => {
   box-shadow:
     0 0 0 2px #fff,
     0 0 0 4px #3b82f6;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .no-screen {

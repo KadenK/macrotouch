@@ -1,16 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { readManifest } from '../action-server/plugin-manifest'
-import {
-  canonicalPluginPayload,
-  isFaceManifest,
-  isPluginPowerBehaviorManifest,
-  isSafePluginPath,
-  validatePluginFiles,
-  type InstalledPlugin,
-  type PluginFiles,
-} from '../../packages/shared/types/plugin'
+import { replaceFileSync } from '../../packages/shared/replace-file'
+import { readPackage } from '../../packages/shared/plugin-package'
+import { canonicalPluginPayload, type InstalledPlugin, type PluginFiles } from '../../packages/shared/types/plugin'
 
 export class PluginRegistry {
   private packages = new Map<string, { sha256: string; files: PluginFiles }>()
@@ -37,24 +30,7 @@ export class PluginRegistry {
   }
 
   private validate(files: PluginFiles) {
-    const validation = validatePluginFiles(files)
-    if (!validation.ok) throw new Error(validation.error)
-    const manifest = readManifest(JSON.parse(Buffer.from(files['package.json']!, 'base64').toString('utf8')))
-    if (manifest.id.startsWith('core-')) throw new Error('Reserved plugin id')
-    if (manifest.faces !== undefined && (!Array.isArray(manifest.faces) || !manifest.faces.every(isFaceManifest)))
-      throw new Error('Invalid face manifest')
-    if (
-      manifest.powerBehaviors !== undefined &&
-      (!Array.isArray(manifest.powerBehaviors) || !manifest.powerBehaviors.every(isPluginPowerBehaviorManifest))
-    )
-      throw new Error('Invalid power behavior manifest')
-
-    const server = manifest.server ?? 'server.mjs'
-    // A UI-only plugin (faces, no actions) needs no server entry unless it names one.
-    const uiOnly = !!manifest.ui && !manifest.server && !Object.hasOwn(files, server)
-    if (!uiOnly && (!isSafePluginPath(server) || !Object.hasOwn(files, server))) throw new Error('Missing server entry')
-    if (manifest.ui && (!isSafePluginPath(manifest.ui) || !Object.hasOwn(files, manifest.ui)))
-      throw new Error('Missing UI entry')
+    const manifest = readPackage(files)
     const sha256 = createHash('sha256').update(canonicalPluginPayload(files)).digest('hex')
     return { manifest, sha256 }
   }
@@ -89,7 +65,7 @@ export class PluginRegistry {
     const temp = `${target}.${randomUUID()}.tmp`
     try {
       fs.writeFileSync(temp, JSON.stringify({ sha256, files }))
-      fs.renameSync(temp, target)
+      replaceFileSync(temp, target)
     } finally {
       fs.rmSync(temp, { force: true })
     }

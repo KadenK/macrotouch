@@ -61,6 +61,15 @@
         />
       </div>
 
+      <div class="row">
+        <span>Attempt to fullscreen</span>
+        <ToggleSwitch
+          :model-value="d.settings.attemptFullscreen ?? d.client?.mobile ?? false"
+          aria-label="Attempt to fullscreen"
+          @update:model-value="devices.updateSettings(d.id, { attemptFullscreen: $event })"
+        />
+      </div>
+
       <label class="row">
         <span>Orientation</span>
         <select
@@ -323,11 +332,11 @@ function revoke() {
 
 .confirm-text {
   margin-right: auto;
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: var(--text-sm);
 }
 
 .danger {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 </style>

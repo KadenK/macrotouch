@@ -8,7 +8,9 @@
       class="search-input"
       @input="emit('search', searchQuery)"
     />
-    <span v-if="resultCount >= 0" class="result-count">{{ resultCount }} icons</span>
+    <span v-if="resultCount >= 0" class="result-count"
+      >{{ resultCount }} {{ resultCount === 1 ? 'icon' : 'icons' }}</span
+    >
   </div>
 </template>
 

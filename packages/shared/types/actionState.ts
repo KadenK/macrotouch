@@ -55,7 +55,7 @@ export function isMediaInfo(value: unknown): value is MediaInfo {
   )
 }
 
-/** Per-reading overrides for how a macro cell should be drawn. */
+/** How to draw the macro while this is its reading, where that differs from its own look. */
 export interface ActionAppearance {
   label?: string
   icon?: Icon
@@ -67,7 +67,7 @@ export interface ActionAppearance {
  * Identifies one watched action: an `actionId` plus the parameters and kind it
  * was watched with, since the same action watched with different parameters, or
  * read as a different kind, is two separate readings. Built only by {@link actionStateKey}, which the master and
- * the controller share so a controller can find the reading for a macro.
+ * a remote share so the remote can find the reading for a macro.
  */
 export type ActionStateKey = string
 
@@ -92,7 +92,7 @@ export function actionStateKey(
   return nodeId ? `${nodeId}@${key}` : key
 }
 
-/** One action the master has asked a node to report on. */
+/** An action whose readings a node has to report. */
 export interface WatchedAction {
   key: ActionStateKey
   actionId: string
@@ -101,12 +101,12 @@ export interface WatchedAction {
   kind?: ActionStateKind
 }
 
-/** One reading reported by a node. */
+/** A reading, and where it is from. */
 export interface ActionStateEntry {
   key: ActionStateKey
   nodeId: NodeId
   value: ActionStateReading
   appearance?: ActionAppearance
-  /** Epoch milliseconds, taken on the node that produced the reading. */
+  /** In epoch milliseconds, by the clock of that node. */
   updatedAt: number
 }

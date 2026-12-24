@@ -1,6 +1,12 @@
 # Every generated file: Nuxt build and output, the master and action bundles, Electron packages
 .out
 
+# The plugin SDK's build, and packed or built example plugins
+packages/plugin-sdk/dist
+*.mtplugin.json
+examples/*/server.mjs
+examples/counter/ui.mjs
+
 # Nitro dev storage
 .data
 

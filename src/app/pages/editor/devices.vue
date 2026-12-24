@@ -45,8 +45,8 @@
         <div v-if="group.role === 'action-server'" class="card enroll">
           <h3 class="enroll-title">Add an action server</h3>
           <p class="hint">
-            An action server on another computer runs macros there. Make a one-time token, valid for 15 minutes, and
-            start the action server with it.
+            An action server on another computer runs macros there. It needs a built checkout of MacroTouch on that
+            computer. Make a one-time token, valid for 15 minutes, and run the command it gives in the checkout.
           </p>
           <button class="btn btn-primary" @click="devices.createEnrollmentToken()">Create token</button>
 

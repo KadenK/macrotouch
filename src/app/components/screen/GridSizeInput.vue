@@ -31,6 +31,8 @@ const MAX = 20
 
 const props = defineProps<{
   size: { rows: number; columns: number }
+  /** Asked before a new size is used. False keeps the old one. */
+  allow?: (size: { rows: number; columns: number }) => boolean
 }>()
 
 const emit = defineEmits<{
@@ -55,6 +57,7 @@ function clamp(value: string | number, fallback: number) {
 
 function commit() {
   const next = { rows: clamp(rows.value, props.size.rows), columns: clamp(columns.value, props.size.columns) }
+  if (props.allow && !props.allow(next)) Object.assign(next, props.size)
   rows.value = next.rows
   columns.value = next.columns
   if (next.rows !== props.size.rows || next.columns !== props.size.columns) emit('resize', next)

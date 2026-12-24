@@ -258,4 +258,20 @@ function onScreenDeleted() {
   min-height: 20rem;
   max-height: 50rem;
 }
+
+@media (max-width: 720px) {
+  .home-content {
+    padding: var(--space-3);
+  }
+
+  .macro-surface {
+    padding: var(--space-2);
+  }
+
+  .macro-grid {
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+  }
+}
 </style>

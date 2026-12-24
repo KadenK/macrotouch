@@ -7,7 +7,7 @@ An action server reports whether its computer is in use, and the master sends th
 | `active` | Awake with a display on. Also used when the action server can't tell. |
 | `screen-off` | Awake, but every display is off. |
 | `asleep` | Suspended. Sent just before it happens. |
-| `offline` | No contact for 30 seconds: shut down, crashed or off the network. |
+| `offline` | No contact for 30 seconds: shut down, crashed or off the network. A computer that said it was going to sleep stays `asleep`. |
 
 ## Setting it up
 
@@ -69,19 +69,28 @@ Start it in the same desktop session as the browser. Any program on the device, 
 
 The page sends this as an image request, the only kind WebKit lets an HTTPS page make to an `http:` address. Keep `localhost` in the address, since WebKit can block `127.0.0.1` and other devices. The answer is ignored. Open the remote by the master's LAN address, as Chromium asks for permission first if the page comes from a public one.
 
-cog has no way to accept a certificate by hand, so install the master's on the device, then restart cog. On Debian and Raspberry Pi OS:
+cog has no way to accept a certificate by hand, so install the master's on the device. On Debian and Raspberry Pi OS:
 
 ```sh
 curl -s http://<master>:4321/api/certificate/macrotouch.crt | openssl x509 | sudo tee /usr/local/share/ca-certificates/macrotouch.crt
 sudo update-ca-certificates
+openssl x509 -noout -fingerprint -sha256 -in /usr/local/share/ca-certificates/macrotouch.crt
 ```
+
+The certificate travels over plain HTTP, so compare the fingerprint the last command prints with the one in the editor under **Settings → Connection** before restarting cog.
 
 ## Writing your own client
 
-A client connects to the master's websocket as a `remote`, at `wss://<master>:4321/ws` or port `4322`, and gets the states without asking. The certificate is the master's own: trust the authority at `/api/certificate/macrotouch.crt`.
+A client is paired like a browser. While **Pair a device** is open in the editor, connect to the websocket (addresses below) and:
 
-- `snapshot.powerStates` on connecting, then `power-states` whenever one changes: `{ "type": "power-states", "states": { "<node id>": "asleep" } }`. It always holds every action server the master knows about. One that is missing hasn't been heard from since the master started, so keep to its last known state.
-- `snapshot.device.settings.boundNodeId`, then `device-update` when it changes: the computer the user chose for this remote.
+1. Send `{ "type": "pair-request", "role": "remote", "label": "My display" }`. The answer is `pair-pending`, or an `error`.
+2. When the user confirms, `pair-choices` arrives with five numbers in `choices`. Show them, and send the one the user picks: `{ "type": "pair-answer", "requestId": "…", "choice": 42 }`.
+3. `pair-result` has a `ticket`. Within a minute, `POST` it to `https://<master>:4321/api/pair/complete` as `{ "ticket": "…" }`, and keep the cookie from the answer. Send that cookie whenever you open the websocket from then on, with `hello` as the first message.
+
+The client connects to the master's websocket as a `remote`, at `wss://<master>:4321/ws` or port `4322`, and after `hello` gets the states without asking. The certificate is the master's own: trust the authority at `/api/certificate/macrotouch.crt`.
+
+- `snapshot.powerStates` on connecting, then `power-states` whenever one changes: `{ "type": "power-states", "states": { "<node id>": "asleep" } }`. It always holds every action server whose state is known. One can be missing for 30 seconds after the master starts, until it connects or counts as `offline`: keep to its last known state.
+- `snapshot.device.settings.boundNodeId`, when one is chosen, then `device-update` when it changes: the computer the user chose for this remote.
 
 The master often runs on the computer being followed, and goes down with it. It sends `heartbeat` (and a websocket ping) every 10 seconds, so a client that hears nothing for 25 can take the connection for dead. Treat 30 seconds without the master as `offline`, unless the last state was `asleep`.
 

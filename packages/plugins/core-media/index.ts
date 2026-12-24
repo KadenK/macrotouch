@@ -1,4 +1,4 @@
-import { definePlugin } from '../../plugin-sdk'
+import { definePlugin } from '../../plugin-sdk/index'
 import multimediaControl from './actions/multimediaControl'
 import nowPlaying from './actions/nowPlaying'
 

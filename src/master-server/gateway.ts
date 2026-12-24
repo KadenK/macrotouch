@@ -4,37 +4,39 @@ import type {
   MasterToClientMessage,
   ProtocolError,
   ProtocolRole,
-  StateCommand,
   StepsResult,
 } from '../../packages/shared/protocol'
 import { PluginRegistry } from './plugin-registry'
+import { PendingSecrets } from './pending-secrets'
+import { allowedState, remoteEntry, remoteState } from './remote-view'
+import { readNewPackage } from '../../packages/shared/plugin-package'
 import { createBackups } from './backup'
 import { createSharedPort, isEncrypted, isLoopback, type UpgradeHandler } from './shared-port'
 import type { TlsIdentity } from './tls-identity'
 import type { Macro } from '../../packages/shared/types'
 import { MULTI_STEP_ACTION, macroStateSource } from '../../packages/shared/types/steps'
 import { PROTOCOL_VERSION } from '../../packages/shared/protocol'
-import { HEARTBEAT_MS } from '../../packages/shared/websocket'
+import { HEARTBEAT_MS, HTTP_PORT } from '../../packages/shared/websocket'
 import { ActionStateHub } from './action-state'
 import { ActionRouter } from './action-router'
 import { ActionServerRegistry } from './action-server-registry'
 import { PowerStates } from './power-state'
 import { StepRunner } from './step-runner'
 import type { PairingService } from './pairing'
-import type { DeviceStore } from './devices'
+import type { DeviceRecord, DeviceStore } from './devices'
 import { cookieSecret, deviceInfo, validOrigin } from './devices'
 import type { MacroState } from '../../packages/shared/types/state'
 import { StateFile } from './state-file'
 import { MacroImages, collectImageRefs } from './macro-images'
 import { StateStore, isProtocolError } from './state-store'
-import { parseClientMessage } from './validate'
+import { isStateCommand, parseClientMessage } from './validate'
+import { errorText } from '../../packages/shared/errors'
 
 /**
- * Accepts client connections and passes messages along.
+ * The master's websocket, where the editors, remotes and action servers meet.
  *
- * Connection lifecycle: the client sends `hello`, the master answers with
- * `snapshot`, and only then is the connection live. Anything before `hello`
- * is rejected.
+ * Whoever connects says `hello` first, and gets a `snapshot` if it is a paired device. Before that it can only
+ * ask to be paired. What each may send after it depends on its role.
  */
 
 export type WebSocketConnection = {
@@ -45,6 +47,7 @@ export type WebSocketConnection = {
   terminate(): void
   on(event: 'message', listener: (message: { toString(): string }) => void): void
   on(event: 'close' | 'pong', listener: () => void): void
+  on(event: 'error', listener: (error: Error) => void): void
 }
 
 type Client = {
@@ -62,18 +65,6 @@ type Client = {
   heard: boolean
 }
 
-const COMMAND_TYPES = new Set<StateCommand['type']>([
-  'upsert-macro',
-  'delete-macro',
-  'move-macro',
-  'resize-macro',
-  'upsert-screen',
-  'delete-screen',
-  'update-settings',
-  'update-plugin',
-  'delete-plugin',
-])
-
 export type GatewayOptions = {
   /** The certificate for wss. */
   identity: TlsIdentity
@@ -83,50 +74,75 @@ export type GatewayOptions = {
   plugins?: PluginRegistry
   /** Custom macro images; unused ones are deleted as the state changes. */
   images?: MacroImages
+  /** The port that serves the pages, the only ones a websocket is accepted from. */
+  httpPort?: number
   /** Called when an editor (usually Electron, on exit) asks the master to stop. */
   onQuit?: () => void
 }
 
+/** An editor sends whole plugin packages: 20 MiB, a third more in base64, and the message around it. */
+const EDITOR_MESSAGE_BYTES = 32 * 1024 * 1024
+/** Everyone else, before and after pairing: catalogs, readings with cover art, commands. */
+const MESSAGE_BYTES = 8 * 1024 * 1024
+/** Connections from one address that have not said who they are. A real install has a few, while devices pair. */
+const MAX_UNKNOWN_CONNECTIONS = 20
+
 export function startGateway(port: number, options: GatewayOptions) {
   const { pairing, devices } = options
   const plugins = options.plugins ?? new PluginRegistry(new StateFile().dataRoot)
-  const stateFile = new StateFile()
+  const stateFile = new StateFile(undefined, (failing) => {
+    for (const { socket, role } of clients.values())
+      if (role === 'editor') send(socket, { type: 'save-status', failing })
+  })
   const store = new StateStore(stateFile.load())
   const images = options.images ?? new MacroImages(stateFile.dataRoot)
   // Deleting images is slow and nothing is urgent about it: at most once a minute, after a save.
   let gcTimer: NodeJS.Timeout | undefined
-  const sweepImages = () => {
+  const sweepImages = async () => {
     gcTimer = undefined
+    // The saved state may still use what the current one doesn't.
+    await stateFile.flush()
+    if (stateFile.damaged || stateFile.failing) return
     const { ids, bakes } = collectImageRefs(store.getState())
-    void images.gc(ids, bakes).catch((err) => console.error('[Images] cleanup failed:', err))
+    await images.gc(ids, bakes).catch((err) => console.error('[Images] cleanup failed:', err))
   }
   const scheduleImageSweep = () => {
-    gcTimer ??= setTimeout(sweepImages, 60_000)
+    gcTimer ??= setTimeout(() => void sweepImages(), 60_000)
     gcTimer.unref()
   }
-  sweepImages()
+  void sweepImages()
   plugins.setCurrentState(() => store.getState().plugins)
   const nodes = new ActionServerRegistry()
   const router = new ActionRouter(nodes)
+  const secrets = new PendingSecrets(stateFile.dataRoot)
   const steps = new StepRunner(router, (macroId) => actionState.progressChanged(macroId))
 
-  const wss = new WebSocketServer({ noServer: true })
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MESSAGE_BYTES })
+  const editorWss = new WebSocketServer({ noServer: true, maxPayload: EDITOR_MESSAGE_BYTES })
+  const unknownFrom = (address: string | undefined) =>
+    [...clients.values()].filter((client) => client.role === null && client.address === address).length
   const allowHttp = () => store.getState().settings?.allowHttp === true
   const handleUpgrade: UpgradeHandler = (req, socket, head) => {
-    if (isEncrypted(req) || isLoopback(req) || allowHttp())
-      wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
-    else socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    // Nothing else listens yet, and a connection reset here must not take the master down.
+    socket.on('error', () => socket.destroy())
+    const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`)
+    if (!isEncrypted(req) && !isLoopback(req) && !allowHttp()) return refuse('403 Forbidden')
+    const device = devices.authenticate(cookieSecret(req.headers.cookie))
+    if (!device && !isLoopback(req) && unknownFrom(req.socket.remoteAddress) >= MAX_UNKNOWN_CONNECTIONS)
+      return refuse('503 Service Unavailable')
+    const target = device?.role === 'editor' ? editorWss : wss
+    target.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req))
   }
 
   const server = createSharedPort(options.identity, (_req, res) => void res.writeHead(426).end(), handleUpgrade)
-  server.on('error', (err: { code?: string }) => {
-    if (err.code === 'EADDRINUSE') {
-      console.warn(`[WebSocket] port ${port} already in use, skipping websocket server startup`)
-      return
-    }
-    throw err
+  server.on('error', (error: { code?: string }) => {
+    if (error.code !== 'EADDRINUSE') throw error
+    // Without it no action server can connect, and another master may be the one that has it.
+    console.error(`[WebSocket] port ${port} is already in use`)
+    process.exit(1)
   })
-  server.listen(port)
+  const listening = new Promise<void>((resolve) => server.listen(port, resolve))
+  void listening.then(() => console.log(`WebSocket server started on port ${port}`))
 
   const clients = new Map<WebSocketConnection, Client>()
   let isShuttingDown = false
@@ -143,11 +159,8 @@ export function startGateway(port: number, options: GatewayOptions) {
       for (const client of clients.values()) {
         if (client.role !== 'remote') continue
         const visible = visibleStateKeys(client)
-        if (!visible) send(client.socket, msg)
-        else {
-          const states = msg.states.filter((entry) => visible.has(entry.key))
-          if (states.length) send(client.socket, { ...msg, states })
-        }
+        const states = msg.states.filter((entry) => !visible || visible.has(entry.key))
+        if (states.length) send(client.socket, { ...msg, states: states.map(remoteEntry) })
       }
     },
     (macroId, kind) => steps.progress(macroId, kind),
@@ -182,7 +195,7 @@ export function startGateway(port: number, options: GatewayOptions) {
   heartbeat.unref()
 
   const sendError = (socket: WebSocketConnection, error: ProtocolError, requestId?: string) =>
-    send(socket, { type: 'error', error, ...(requestId ? { requestId } : {}) })
+    send(socket, { type: 'error', requestId, error })
 
   const info = (id: string) => {
     const record = devices.get(id)
@@ -194,15 +207,8 @@ export function startGateway(port: number, options: GatewayOptions) {
       : undefined
   }
   const allDevices = () => devices.list().map((r) => info(r.id)!)
-  const filtered = (client: Client): MacroState => {
-    const state = store.getState(),
-      allowed = devices.get(client.deviceId!)?.settings.allowedScreenIds
-    const screens = Object.fromEntries(
-      Object.entries(state.screens).filter(([id]) => allowed == null || allowed.includes(id)),
-    )
-    const ids = new Set(Object.values(screens).flatMap((s) => s.macroRows.flatMap((r) => r.macrosIds)))
-    return { ...state, screens, macros: Object.fromEntries(Object.entries(state.macros).filter(([id]) => ids.has(id))) }
-  }
+  const filtered = (client: Client): MacroState =>
+    allowedState(store.getState(), devices.get(client.deviceId!)?.settings.allowedScreenIds)
   /**
    * The action-state keys a screen-limited remote may hear about, or undefined
    * when it may see every screen. Readings carry no macro id, but they still
@@ -217,7 +223,7 @@ export function startGateway(port: number, options: GatewayOptions) {
     )
   }
   const snapshot = (client: Client) => {
-    const state = client.role === 'remote' ? filtered(client) : store.getState()
+    const state = client.role === 'remote' ? remoteState(filtered(client)) : store.getState()
     if (client.role === 'remote') {
       client.remoteState = structuredClone(state)
       client.allowedKey = JSON.stringify(devices.get(client.deviceId!)?.settings.allowedScreenIds ?? null)
@@ -225,13 +231,21 @@ export function startGateway(port: number, options: GatewayOptions) {
     const allState = client.role === 'remote' ? actionState.snapshot() : undefined
     const visible = client.role === 'remote' ? visibleStateKeys(client) : undefined
     const cachedState =
-      allState && visible ? Object.fromEntries(Object.entries(allState).filter(([key]) => visible.has(key))) : allState
+      allState &&
+      Object.fromEntries(
+        Object.values(allState)
+          .filter((entry) => !visible || visible.has(entry.key))
+          .map(remoteEntry)
+          .map((entry) => [entry.key, entry]),
+      )
     send(client.socket, {
       type: 'snapshot',
       protocolVersion: PROTOCOL_VERSION,
       state,
       device: info(client.deviceId!),
-      ...(client.role === 'editor' ? { catalogs: nodes.catalogs(), nodes: nodes.infos(), devices: allDevices() } : {}),
+      ...(client.role === 'editor'
+        ? { catalogs: nodes.catalogs(), nodes: nodes.infos(), devices: allDevices(), saveFailing: stateFile.failing }
+        : {}),
       ...(cachedState ? { actionState: cachedState } : {}),
       powerStates: power.all(),
     })
@@ -241,7 +255,7 @@ export function startGateway(port: number, options: GatewayOptions) {
       if (client.role === 'editor') send(client.socket, msg)
       else if (client.role === 'remote' && msg.type === 'state-patch') {
         const old = client.remoteState,
-          next = filtered(client)
+          next = remoteState(filtered(client))
         const diff = <T>(before: Record<string, T>, after: Record<string, T>): Record<string, T | null> =>
           Object.fromEntries(
             [...new Set([...Object.keys(before), ...Object.keys(after)])]
@@ -314,6 +328,7 @@ export function startGateway(port: number, options: GatewayOptions) {
   devices.on('revoked', (id: string) => {
     const enrolled = enrolledNodeIds()
     power.retain(enrolled)
+    secrets.retain(enrolled)
     for (const { id: follower, settings } of devices.list())
       if (settings.boundNodeId && !enrolled.has(settings.boundNodeId))
         devices.update(follower, { settings: { boundNodeId: null } })
@@ -334,7 +349,12 @@ export function startGateway(port: number, options: GatewayOptions) {
       blocked: Set<string>
     }
   >()
+  /** The list of plugins was lost with the state, so its being empty doesn't mean that they were removed. */
+  let pluginsLost = stateFile.damaged && !Object.keys(store.getState().plugins ?? {}).length
   const syncNode = (socket: WebSocketConnection) => {
+    if (Object.keys(store.getState().plugins ?? {}).length) pluginsLost = false
+    // An empty list would have the action server delete their secrets.
+    if (pluginsLost) return
     const present = nodePlugins.get(socket) ?? []
     const progress = syncProgress.get(socket)!
     let bytes = 0
@@ -362,10 +382,26 @@ export function startGateway(port: number, options: GatewayOptions) {
           },
         ]
       })
+    // One whose package can't be read any more doesn't run either, but isn't removed: its secrets and data stay.
     const disabled = Object.values(store.getState().plugins ?? {})
-      .filter((plugin) => !plugin.enabled)
+      .filter((plugin) => !plugin.enabled || !plugins.get(plugin.id, plugin.sha256))
       .map((plugin) => plugin.id)
     if (socket.readyState === 1) socket.send(JSON.stringify({ type: 'plugin-sync', plugins: desired, disabled }))
+  }
+  const sendingSecrets = new Set<object>()
+  /** Sends a node the secrets that wait for it, and forgets each once the node has written it down. */
+  const deliverSecrets = (nodeId: string) => {
+    const node = nodes.getById(nodeId)
+    if (!node) return
+    for (const [pluginId, values] of secrets.of(nodeId)) {
+      if (sendingSecrets.has(values)) continue
+      sendingSecrets.add(values)
+      void router.sendSecrets(node.socket, { type: 'plugin-secrets', nodeId, pluginId, values }).then((received) => {
+        sendingSecrets.delete(values)
+        if (received) secrets.delivered(nodeId, pluginId, values)
+        secrets.save()
+      })
+    }
   }
   const syncAll = () => {
     for (const socket of nodePlugins.keys()) syncNode(socket)
@@ -389,19 +425,14 @@ export function startGateway(port: number, options: GatewayOptions) {
     if (isShuttingDown) return
     isShuttingDown = true
     clearInterval(heartbeat)
-    for (const { socket } of clients.values()) {
+    const open = [...clients.keys(), wss, editorWss, { close: () => server.stop() }]
+    // One that can't be closed must not keep the others open.
+    for (const connection of open)
       try {
-        socket.close()
-      } catch {
-        // Ignore shutdown errors.
+        connection.close()
+      } catch (error) {
+        console.warn('[WebSocket] could not close a connection:', errorText(error))
       }
-    }
-    try {
-      server.stop()
-      wss.close()
-    } catch {
-      // Ignore shutdown errors.
-    }
   }
 
   process.once('SIGINT', shutdown)
@@ -409,7 +440,9 @@ export function startGateway(port: number, options: GatewayOptions) {
   process.once('beforeExit', shutdown)
 
   wss.on('connection', (socket, req) => {
-    if (!validOrigin(req.headers.origin, req.headers.host)) {
+    // Without a listener, an invalid or oversized frame from anyone would stop the whole master.
+    socket.on('error', (error) => console.warn('[WebSocket] connection failed:', error.message))
+    if (!validOrigin(req.headers.origin, req.headers.host, options.httpPort ?? HTTP_PORT)) {
       sendError(socket, { code: 'bad-origin', message: 'Origin does not match host' })
       socket.close()
       return
@@ -427,20 +460,40 @@ export function startGateway(port: number, options: GatewayOptions) {
     socket.on('pong', () => (client.heard = true))
 
     socket.on('message', (raw: { toString(): string }) => {
+      // Too late to be saved. The editor still has it, and sends it again.
+      if (isShuttingDown) return
       client.heard = true
-      const msg = parseClientMessage(raw.toString())
+      try {
+        receive(raw.toString())
+      } catch (error) {
+        console.error('[WebSocket] could not handle a message:', error)
+        sendError(socket, { code: 'invalid-message', message: 'The message could not be handled' })
+      }
+    })
 
+    /** For someone who can't use this connection at all. */
+    const turnAway = (error: ProtocolError) => {
+      sendError(socket, error)
+      socket.close()
+    }
+
+    const receive = (raw: string) => {
+      const msg = parseClientMessage(raw)
       if (isProtocolError(msg)) {
-        console.warn('Invalid websocket message:', msg.message)
-        sendError(socket, msg)
-        return
+        console.warn(`[WebSocket] ignored a message: ${msg.message}`)
+        return sendError(socket, msg)
       }
 
       if (client.role === null && msg.type !== 'hello') {
         if (msg.type === 'claim') {
-          const ticket = pairing.claim(msg.code)
-          if (ticket) send(socket, { type: 'claimed', ticket })
-          else sendError(socket, { code: 'bad-code', message: 'Invalid setup code' })
+          const result = pairing.claim(msg.code, isLoopback(req) ? undefined : client.address)
+          if (!result) sendError(socket, { code: 'bad-code', message: 'Invalid setup code' })
+          else if ('ticket' in result) send(socket, { type: 'claimed', ticket: result.ticket })
+          else {
+            const seconds = Math.ceil(result.waitMs / 1000)
+            const wait = seconds > 90 ? `${Math.ceil(seconds / 60)} minutes` : `${seconds} seconds`
+            sendError(socket, { code: 'too-many-tries', message: `Too many wrong codes. Try again in ${wait}.` })
+          }
           return
         }
         if (msg.type === 'pair-request') {
@@ -455,9 +508,10 @@ export function startGateway(port: number, options: GatewayOptions) {
         }
         if (msg.type === 'enroll') {
           const result = pairing.enroll(msg.token, msg.nodeId, msg.label)
-          if (result)
-            socket.send(JSON.stringify({ type: 'enrolled', deviceId: result.record.id, secret: result.secret }))
-          else sendError(socket, { code: 'pair-failed', message: 'Enrollment failed' })
+          if (!result) sendError(socket, { code: 'pair-failed', message: 'Enrollment failed' })
+          else if ('taken' in result)
+            sendError(socket, { code: 'node-id-taken', message: `"${result.taken}" is already paired with this id` })
+          else socket.send(JSON.stringify({ type: 'enrolled', deviceId: result.record.id, secret: result.secret }))
           return
         }
         sendError(socket, { code: 'invalid-message', message: 'Expected hello first' })
@@ -466,23 +520,14 @@ export function startGateway(port: number, options: GatewayOptions) {
 
       if (msg.type === 'hello') {
         if (msg.protocolVersion !== PROTOCOL_VERSION) {
-          const error: ProtocolError = {
-            code: 'unsupported-protocol-version',
-            message: `Master speaks protocol ${PROTOCOL_VERSION}, client sent ${msg.protocolVersion}`,
-          }
-          console.warn('[WebSocket]', error.message)
-          sendError(socket, error)
-          socket.close()
-          return
+          const message = `This master speaks protocol ${PROTOCOL_VERSION}, not ${msg.protocolVersion}`
+          console.warn(`[WebSocket] turned away ${msg.role}: ${message}`)
+          return turnAway({ code: 'unsupported-protocol-version', message })
         }
 
         const record =
           msg.role === 'action-server' ? devices.authenticate(msg.secret) : credential && devices.get(credential.id)
-        if (!record) {
-          sendError(socket, { code: 'not-paired', message: 'Device is not paired' })
-          socket.close()
-          return
-        }
+        if (!record) return turnAway({ code: 'not-paired', message: 'Device is not paired' })
         if (
           (msg.role === 'editor' && record.role !== 'editor') ||
           (msg.role === 'remote' && record.role !== 'remote' && record.role !== 'editor') ||
@@ -529,9 +574,11 @@ export function startGateway(port: number, options: GatewayOptions) {
             progress.sent.clear()
           }
           nodePlugins.set(socket, msg.plugins)
-          nodes.register(socket, msg)
+          // Only the one on this computer is the default target, whatever others say they are.
+          nodes.register(socket, { ...msg, local: msg.local === true && isLoopback(req) })
           power.report(msg.nodeId, msg.powerState ?? 'active')
           syncNode(socket)
+          deliverSecrets(msg.nodeId)
           return
         }
 
@@ -542,21 +589,12 @@ export function startGateway(port: number, options: GatewayOptions) {
         client.role = msg.role
         devices.touch(record.id, client.address)
         if (msg.role === 'remote' && msg.client) devices.setClient(record.id, msg.client)
-        if (msg.role === 'remote' && msg.screenId && filtered(client).screens[msg.screenId])
+        if (msg.role === 'remote' && msg.screenId && Object.hasOwn(filtered(client).screens, msg.screenId))
           client.viewedScreenId = msg.screenId
 
         snapshot(client)
         if (msg.role === 'editor') send(socket, pairing.mode)
         if (client.viewedScreenId) actionState.recompute()
-        return
-      }
-
-      if (client.role === null) {
-        console.warn('Message received before hello:', msg.type)
-        sendError(socket, {
-          code: 'invalid-message',
-          message: 'Expected hello first',
-        })
         return
       }
 
@@ -624,7 +662,7 @@ export function startGateway(port: number, options: GatewayOptions) {
           return
         }
         try {
-          const { id } = plugins.check(msg.files)
+          const { id } = readNewPackage(msg.files)
           const existing = store.getState().plugins
           const plugin = plugins.install(msg.files, existing && Object.hasOwn(existing, id) ? existing[id] : undefined)
           const patch = store.upsertPlugin(plugin)
@@ -658,18 +696,16 @@ export function startGateway(port: number, options: GatewayOptions) {
           })
           return
         }
-        const targets =
-          msg.nodeId === 'all'
-            ? nodes.sockets()
-            : [nodes.getById(msg.nodeId)?.socket].filter((target) => target !== undefined)
-        if (msg.nodeId !== 'all' && !targets.length) {
-          sendError(socket, {
-            code: 'node-offline',
-            message: 'Action server is offline',
-          })
+        const enrolled = enrolledNodeIds()
+        if (msg.nodeId !== 'all' && !enrolled.has(msg.nodeId)) {
+          sendError(socket, { code: 'node-offline', message: 'No such action server' })
           return
         }
-        for (const target of targets) if (target.readyState === 1) target.send(JSON.stringify(msg))
+        const targets = msg.nodeId === 'all' ? [...enrolled] : [msg.nodeId]
+        for (const nodeId of targets) secrets.add(nodeId, msg.pluginId, msg.values)
+        // On disk only when somebody has to wait for them.
+        if (targets.some((nodeId) => !nodes.getById(nodeId))) secrets.save()
+        for (const nodeId of targets) deliverSecrets(nodeId)
         return
       }
       if (msg.type === 'list-options' || msg.type === 'test-plugin') {
@@ -682,16 +718,14 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'macro-trigger') {
-        if (client.role === 'remote' && !filtered(client).macros[msg.macroId]) {
+        if (client.role === 'remote' && !Object.hasOwn(filtered(client).macros, msg.macroId)) {
           sendError(socket, { code: 'forbidden', message: 'Macro is outside allowed screens' }, msg.requestId)
           return
         }
-        const macro: Macro | undefined = store.getState().macros[msg.macroId]
-        if (!macro) {
-          console.warn('Received macro trigger for unknown macro ID', msg.macroId)
-          return
-        }
-        if (!macro.actionId) return
+        const { macros } = store.getState()
+        const macro: Macro | undefined = Object.hasOwn(macros, msg.macroId) ? macros[msg.macroId] : undefined
+        if (!macro) console.warn(`[WebSocket] there is no macro ${msg.macroId} to run`)
+        if (!macro?.actionId) return
         const run =
           macro.actionId === MULTI_STEP_ACTION
             ? steps.press(macro)
@@ -712,7 +746,11 @@ export function startGateway(port: number, options: GatewayOptions) {
       }
 
       if (msg.type === 'view-screen') {
-        if (client.role === 'remote' && msg.screenId !== null && !filtered(client).screens[msg.screenId]) {
+        if (
+          client.role === 'remote' &&
+          msg.screenId !== null &&
+          !Object.hasOwn(filtered(client).screens, msg.screenId)
+        ) {
           sendError(socket, { code: 'forbidden', message: 'Screen is not allowed' })
           return
         }
@@ -745,27 +783,29 @@ export function startGateway(port: number, options: GatewayOptions) {
         return
       }
 
-      if (COMMAND_TYPES.has(msg.type as StateCommand['type'])) {
+      if (isStateCommand(msg)) {
         if (client.role !== 'editor') {
           sendError(socket, { code: 'forbidden', message: 'Editor required' })
           return
         }
-        const result = store.applyCommand(msg as StateCommand)
-        if (isProtocolError(result)) {
-          console.warn('Command rejected:', result.message)
-          sendError(socket, result)
-          return
+        const patch = store.applyCommand(msg)
+        if (isProtocolError(patch)) {
+          console.warn(`[WebSocket] refused ${msg.type}: ${patch.message}`)
+          return sendError(socket, patch)
         }
-        if (msg.type === 'delete-plugin') plugins.delete(msg.pluginId)
+        if (msg.type === 'delete-plugin') {
+          plugins.delete(msg.pluginId)
+          secrets.forgetPlugin(msg.pluginId)
+        }
         stateFile.save(store.getState())
         scheduleImageSweep()
-        broadcast(result)
+        broadcast(patch)
         if (msg.type === 'delete-plugin' || msg.type === 'update-plugin') syncAll()
         steps.prune((macroId) => !!store.getState().macros[macroId])
         // The edit may have bound, unbound or moved a stateful macro on a viewed screen.
         actionState.recompute()
       }
-    })
+    }
 
     socket.on('close', () => {
       pairing.cancel(socket)
@@ -785,8 +825,6 @@ export function startGateway(port: number, options: GatewayOptions) {
   })
 
   wss.on('close', shutdown)
-
-  console.log(`WebSocket server started on port ${port}`)
 
   const backups = createBackups({
     dataRoot: stateFile.dataRoot,
@@ -808,5 +846,10 @@ export function startGateway(port: number, options: GatewayOptions) {
     images,
   })
 
-  return { store, stateFile, nodes, broadcast, shutdown, handleUpgrade, allowHttp, backups }
+  /** Whether a device may load a macro's image: a remote only those on the screens it may see. */
+  const maySeeImage = ({ role, settings }: DeviceRecord, bake: string) =>
+    role === 'editor' ||
+    (role === 'remote' && collectImageRefs(allowedState(store.getState(), settings.allowedScreenIds)).bakes.has(bake))
+
+  return { listening, maySeeImage, store, stateFile, nodes, broadcast, shutdown, handleUpgrade, allowHttp, backups }
 }

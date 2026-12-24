@@ -119,6 +119,6 @@ async function onFile(event: Event) {
   overflow-wrap: anywhere;
 }
 .error {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 </style>

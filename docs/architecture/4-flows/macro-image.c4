@@ -26,8 +26,8 @@ views "4. Flows" {
     macrotouch.editor.macroEditor <- macrotouch.editor.imageCrop 'image'
 
     macrotouch.editor.macroEditor -> macrotouch.editor.store 'upsertMacro(icon with image)'
-    macrotouch.editor.store -> macrotouch.editor.ws 'send(commands)'
-    macrotouch.editor.ws -> macrotouch.master.gateway 'commands'
+    macrotouch.editor.store -> macrotouch.editor.ws 'send(upsert-macro)'
+    macrotouch.editor.ws -> macrotouch.master.gateway 'upsert-macro'
     macrotouch.master.gateway -> macrotouch.master.store 'apply(command)'
     macrotouch.master.store -> macrotouch.master.gateway 'change'
     macrotouch.master.gateway -> macrotouch.remote.ws 'state-patch'

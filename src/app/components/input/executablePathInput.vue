@@ -45,8 +45,6 @@ const emit = defineEmits<{
 const inputId = computed(() => props.id)
 const filePickerInput = ref<HTMLInputElement | null>(null)
 
-const commonExecutableExtensions = ['.exe', '.bat', '.cmd', '.com', '.sh', '.app', '.desktop']
-
 const accept = computed(() => {
   const platform = typeof navigator !== 'undefined' ? navigator.platform.toLowerCase() : ''
   if (platform.includes('mac')) {
@@ -75,8 +73,8 @@ const onFileSelected = (event: Event) => {
     return
   }
 
-  const filePath = (file as any).path || file.webkitRelativePath || file.name
-  updateValue(filePath)
+  // Browsers only give file names.
+  updateValue(file.webkitRelativePath || file.name)
 
   // Reset so the same file can be picked again if needed
   target.value = ''
@@ -84,46 +82,15 @@ const onFileSelected = (event: Event) => {
 
 const openExecutablePicker = async () => {
   // Prefer electron IPC native dialog if available
-  const electronAPI = (window as any).electronAPI
-  if (electronAPI && typeof electronAPI.selectExecutable === 'function') {
+  if (window.electronAPI) {
     try {
-      const selected = await electronAPI.selectExecutable()
+      const selected = await window.electronAPI.selectExecutable()
       if (selected) {
         updateValue(selected)
         return
       }
     } catch (err) {
       console.warn('ExecutablePathInput: electron selectExecutable failed', err)
-    }
-  }
-
-  // Web fallback: File System Access API with executable filter
-  if (window && 'showOpenFilePicker' in window) {
-    try {
-      const inputAccept = commonExecutableExtensions
-      const [handle] = await (window as any).showOpenFilePicker({
-        multiple: false,
-        types: [
-          {
-            description: 'Executable or application',
-            accept: {
-              'application/octet-stream': inputAccept,
-            },
-          },
-        ],
-        excludeAcceptAllOption: false,
-      })
-      if (handle) {
-        let filePath = handle.name
-        if (typeof handle.getFile === 'function') {
-          const file = await handle.getFile()
-          filePath = (file as any).path || file.name || filePath
-        }
-        updateValue(filePath)
-        return
-      }
-    } catch (err) {
-      // user cancelled or unsupported path, continue to fallback
     }
   }
 

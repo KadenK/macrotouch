@@ -10,6 +10,7 @@
     :text="text"
     :fill-color="fillColor"
     role="meter"
+    :aria-label="macro.name || 'Unnamed macro'"
     aria-valuemin="0"
     aria-valuemax="100"
     :aria-valuenow="idle ? undefined : Math.round(reading * 100)"

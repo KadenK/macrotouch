@@ -1,24 +1,14 @@
-import { getIconData, iconToHTML, iconToSVG } from '@iconify/utils'
-import { icons as ic } from '@iconify-json/ic'
-import { icons as simpleIcons } from '@iconify-json/simple-icons'
-import { icons as gameIcons } from '@iconify-json/game-icons'
-import { icons as materialSymbols } from '@iconify-json/material-symbols'
-import { icons as codicon } from '@iconify-json/codicon'
-import { icons as fileIcons } from '@iconify-json/file-icons'
+import { errorText } from '~~/packages/shared/errors'
+import type { InstalledPlugin } from '~~/packages/shared/types/plugin'
+import { iconToHTML, iconToSVG } from '@iconify/utils'
+import { getIcon, loadIcon } from '@iconify/vue'
 import { colorToHex, type Macro } from '~~/packages/shared/types'
 import { useMacroStore } from '~/stores/macro'
 import { setPluginFaces } from '~/composables/useMacroFace'
 import { setPluginPowerBehaviors } from '~/composables/usePowerBehaviors'
 import { macroImageSrc } from '~/composables/useMacroImage'
+import { normalizeIconValue } from '~/composables/useIconData'
 
-const collections: Record<string, typeof ic> = {
-  ic,
-  'simple-icons': simpleIcons,
-  'game-icons': gameIcons,
-  'material-symbols': materialSymbols,
-  codicon,
-  'file-icons': fileIcons,
-}
 const customIcons = import.meta.glob('~/assets/icons/*.svg', {
   query: '?raw',
   import: 'default',
@@ -43,12 +33,23 @@ class HostIcon extends HTMLElement {
     this.render()
   }
   render() {
-    const [prefix, name] = (this.name.includes(':') ? this.name : `ic:${this.name}`).split(':')
-    const icon = prefix && name && collections[prefix] ? getIconData(collections[prefix], name) : null
-    const custom =
-      prefix === 'mt' ? Object.entries(customIcons).find(([path]) => path.endsWith(`/${name}.svg`))?.[1] : undefined
+    const wanted = this.name
+    const name = wanted && normalizeIconValue(wanted)
+    if (name.startsWith('mt:')) {
+      this.draw(Object.entries(customIcons).find(([path]) => path.endsWith(`/${name.slice(3)}.svg`))?.[1])
+      return
+    }
+    const icon = name ? getIcon(name) : null
     const svg = icon ? iconToSVG(icon, {}) : undefined
-    this.shadowRoot!.innerHTML = `<style>:host{display:inline-block;width:1em;height:1em}svg{width:100%;height:100%;display:block}</style>${svg ? iconToHTML(svg.body, svg.attributes) : (custom ?? '')}`
+    this.draw(svg && iconToHTML(svg.body, svg.attributes))
+    if (name && icon === undefined)
+      loadIcon(name).then(
+        () => this.name === wanted && this.render(),
+        () => console.warn(`[plugins] no icon named ${name}`),
+      )
+  }
+  private draw(svg = '') {
+    this.shadowRoot!.innerHTML = `<style>:host{display:inline-block;width:1em;height:1em}svg{width:100%;height:100%;display:block}</style>${svg}`
   }
 }
 class HostMacroFace extends HTMLElement {
@@ -114,11 +115,26 @@ class HostMacroFace extends HTMLElement {
   }
 }
 
+/** The custom elements a plugin's manifest promises its `ui.mjs` defines. */
+const declaredElements = ({ faces = [], powerBehaviors = [] }: InstalledPlugin) => [
+  ...faces.map((face) => face.element),
+  ...faces
+    .flatMap((face) => face.settings ?? [])
+    .flatMap((setting) => (typeof setting === 'object' ? setting.element : [])),
+  ...powerBehaviors.map((behavior) => behavior.element),
+]
+
 export default defineNuxtPlugin(() => {
   if (!customElements.get('mt-icon')) customElements.define('mt-icon', HostIcon)
   if (!customElements.get('mt-macro-face')) customElements.define('mt-macro-face', HostMacroFace)
   const store = useMacroStore()
   const imports = new Map<string, Promise<boolean>>()
+  /** Shown under the plugin in the editor's settings, and as a message on a remote. */
+  const report = (plugin: InstalledPlugin, message: string) => {
+    console.error(`[plugins] ${plugin.id}: ${message}`)
+    store.pluginUiErrors = { ...store.pluginUiErrors, [plugin.id]: message }
+    store.reportActionError(`${plugin.label}: ${message}`)
+  }
   let generation = 0
   /** The `uiUrl` imported for each plugin id. */
   const loadedUrl = new Map<string, string>()
@@ -142,9 +158,13 @@ export default defineNuxtPlugin(() => {
             imports.set(
               url,
               import(/* @vite-ignore */ url)
-                .then(() => true)
+                .then(() => {
+                  const missing = declaredElements(plugin).filter((tag) => !customElements.get(tag))
+                  if (missing.length) report(plugin, `Its UI does not define ${missing.join(', ')}`)
+                  return true
+                })
                 .catch((error) => {
-                  console.warn(`[plugins] Failed to load ${url}`, error)
+                  report(plugin, `Its UI failed to load: ${errorText(error)}`)
                   return false
                 }),
             )

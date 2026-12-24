@@ -4,7 +4,7 @@
     <p v-else-if="!enabled" class="status">Enable the plugin to change its settings.</p>
     <section v-if="plainFields.length" class="group">
       <h3>Settings</h3>
-      <SettingRow v-for="field in plainFields" :key="field.key" :label="field.label">
+      <SettingRow v-for="field in plainFields" :key="field.key" :label="field.label" :hint="hint(field)">
         <ToggleSwitch
           v-if="field.type === 'boolean'"
           :model-value="!!settings[field.key]"
@@ -34,7 +34,7 @@
     </section>
     <section v-if="secretFields.length" class="group secrets">
       <h3>Secrets</h3>
-      <SettingRow v-for="field in secretFields" :key="field.key" :label="field.label">
+      <SettingRow v-for="field in secretFields" :key="field.key" :label="field.label" :hint="hint(field)">
         <SecretField
           :label="field.label"
           :hints="hints(field.key)"
@@ -64,7 +64,7 @@ import type { PluginSettingField } from '~~/packages/shared/types/plugin'
 
 /**
  * A plugin's settings, saved as they change like the rest of the settings
- * pages. Secrets are sent to every action server and stored only there.
+ * pages. Secrets go to every action server, to one that is offline when it connects.
  */
 const props = defineProps<{
   id: string
@@ -79,11 +79,14 @@ const locked = computed(() => props.builtin || !props.enabled)
 const plainFields = computed(() => props.fields.filter((field) => !field.secret))
 const secretFields = computed(() => props.fields.filter((field) => field.secret))
 
+const hint = (field: PluginSettingField) => (field.required ? 'Required' : undefined)
+
 function save(key: string, value: unknown) {
   store.updatePlugin(props.id, { settings: { [key]: value } })
 }
 function saveText(field: PluginSettingField, value: string) {
-  save(field.key, field.type === 'number' ? Number(value) : value)
+  // An emptied number is no value, not 0.
+  save(field.key, field.type === 'number' ? (value === '' ? null : Number(value)) : value)
 }
 
 /** What each connected action server says about its saved value of a secret. */
@@ -146,7 +149,7 @@ async function runTest() {
   margin: var(--space-2) 0 0;
   text-align: right;
   font-size: var(--text-sm);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 .test-result.ok {
   color: var(--color-primary);

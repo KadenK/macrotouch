@@ -4,7 +4,7 @@
   "private": true,
   "version": "0.0.9",
   "description": "Desktop-first macro pad for touch devices",
-  "license": "GPL-3.0-or-later",
+  "license": "MIT",
   "homepage": "https://github.com/KadenK/macrotouch",
   "repository": {
     "type": "git",
@@ -14,7 +14,10 @@
     "url": "https://github.com/KadenK/macrotouch/issues"
   },
   "main": "src/electron/main.cjs",
-  "packageManager": "pnpm@12.6.0",
+  "engines": {
+    "node": "^22.22.3 || ^24.15.0 || >=26.0.0"
+  },
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "dev": "concurrently -k -n ui,master \"nuxt dev\" \"cross-env MACROTOUCH_DEV_UI=http://127.0.0.1:4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server --include packages/plugins src/master-server/index.ts\"",
     "dev:electron": "concurrently -k -n ui,master,electron \"nuxt dev\" \"cross-env MACROTOUCH_DEV_UI=http://127.0.0.1:4323 MACROTOUCH_ACTION_ENTRY=src/action-server/index.ts tsx watch --include src/action-server --include packages/plugins src/master-server/index.ts\" \"wait-on http://localhost:4321 && cross-env NODE_ENV=development electron .\"",
@@ -26,54 +29,60 @@
     "dist": "pnpm build && cross-env NODE_ENV=production electron-builder",
     "dist:wine": "pnpm build && cross-env NODE_ENV=production electron-builder --win nsis --x64",
     "docs": "likec4 start docs/architecture",
-    "build:master": "esbuild src/master-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/master/index.mjs --external:ws --external:sharp --external:svgo",
+    "build:master": "esbuild src/master-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/master/index.mjs --external:ws --external:sharp --external:svgo && node scripts/copy-icons.mjs",
     "build:action": "esbuild src/action-server/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=.out/action/index.mjs --external:ws --external:node-notifier",
     "build:sdk": "node scripts/build-sdk.mjs",
     "cli": "tsx src/master-server/index.ts cli",
     "start:master": "node .out/master/index.mjs",
     "start:action": "node .out/action/index.mjs",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "pack:plugin": "tsx packages/plugin-sdk/cli.ts pack",
     "typecheck:protocol": "tsc -p tsconfig.protocol.json"
   },
   "dependencies": {
     "@img/sharp-wasm32": "^0.35.6",
     "node-notifier": "^12.1.0",
-    "sharp": "^0.35.5",
+    "sharp": "^0.35.6",
     "svgo": "^4.1.0",
-    "ws": "^8.19.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@iconify-json/codicon": "^1.2.51",
+    "@iconify-json/codicon": "^1.2.80",
     "@iconify-json/file-icons": "^1.2.2",
-    "@iconify-json/game-icons": "^1.2.3",
+    "@iconify-json/game-icons": "^1.2.4",
     "@iconify-json/ic": "^1.2.4",
-    "@iconify-json/material-symbols": "^1.2.66",
-    "@iconify-json/simple-icons": "^1.2.77",
-    "@iconify/utils": "^3.1.0",
-    "@nuxt/eslint": "^1.15.1",
-    "@nuxt/icon": "^2.2.1",
-    "@pinia/nuxt": "^1.0.3",
-    "@types/node": "^24.19.2",
+    "@iconify-json/material-symbols": "^1.2.103",
+    "@iconify-json/mdi": "^1.2.3",
+    "@iconify-json/simple-icons": "^1.2.107",
+    "@iconify/utils": "^3.1.8",
+    "@iconify/vue": "5.0.6",
+    "@nuxt/eslint": "^1.17.0",
+    "@nuxt/icon": "^2.6.5",
+    "@pinia/nuxt": "^1.0.4",
+    "@types/node": "^24.19.5",
     "@types/node-notifier": "^8.0.5",
     "@types/qrcode": "^1.5.6",
-    "@types/ws": "^8.18.1",
+    "@types/ws": "^8.18.2",
     "@vue/devtools-api": "^8.2.1",
-    "concurrently": "^10.0.6",
+    "concurrently": "^10.1.0",
     "cross-env": "^10.1.0",
-    "electron": "^45.2.3",
-    "electron-builder": "^26.8.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
-    "eslint": "^10.14.0",
-    "eslint-config-prettier": "^10.1.8",
-    "eslint-plugin-prettier": "^5.5.5",
-    "likec4": "^1.59.4",
-    "nuxt": "^4.3.1",
-    "pinia": "^4.1.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-prettier": "^5.5.7",
+    "likec4": "^1.62.0",
+    "nuxt": "^4.7.1",
+    "pinia": "^4.1.1",
     "postcss-nested": "^9.0.1",
     "qrcode": "^1.5.4",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
-    "vue": "^3.5.28",
-    "wait-on": "^9.0.4"
+    "vue": "^3.5.48",
+    "wait-on": "^9.5.1"
   },
   "build": {
     "asar": false,
@@ -89,10 +98,13 @@
     },
     "files": [
       "src/electron/**/*",
+      "!src/electron/AGENTS.md",
       "src/assets/**/*",
       ".out/master/**/*",
       ".out/action/**/*",
-      ".out/output/public/**/*"
+      ".out/output/public/**/*",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md"
     ],
     "linux": {
       "files": [
@@ -134,6 +146,6 @@
   },
   "author": {
     "name": "Kaden Keep",
-    "email": "me@kadenkeep.com"
+    "email": "macrotouch@kadenkeep.com"
   }
 }

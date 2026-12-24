@@ -1,5 +1,5 @@
 import type { ProtocolError } from '../../packages/shared/protocol'
-import type { ActionContext } from '../../packages/plugin-sdk'
+import type { ActionContext } from '../../packages/plugin-sdk/index'
 import type { PluginHost } from './plugin-host'
 import { redactSecrets } from './redact'
 import { createRunContext } from './plugin-context'
@@ -7,6 +7,26 @@ import { errorText } from '../../packages/shared/errors'
 import { withTimeout } from './timeout'
 
 export type RunOutcome = { ok: true; value?: unknown } | { ok: false; error: ProtocolError }
+/** What an action returned, as it can be sent. A value JSON can't hold (a cycle, a BigInt) is left out: the action itself worked. */
+function jsonValue(value: unknown): { value?: unknown } {
+  try {
+    const json = JSON.stringify(value)
+    return json === undefined ? {} : { value: JSON.parse(json) }
+  } catch {
+    console.warn('[plugins] An action returned a value that is not JSON; ignoring it')
+    return {}
+  }
+}
+
+const running = new Set<AbortController>()
+let quitting: Error | undefined
+
+/** Ends every run and the commands it started, as running out of time does. No other starts after this. */
+export function stopRuns(): void {
+  quitting = new Error('MacroTouch is quitting')
+  for (const controller of running) controller.abort(quitting)
+}
+
 export async function run(
   host: PluginHost,
   actionId: string,
@@ -63,14 +83,20 @@ export async function run(
         }
       const handler = item.action.impl?.[item.ctx.platform as 'linux' | 'darwin' | 'win32'] ?? item.action.execute
       if (!handler) throw new Error('Action has no handler')
+      if (quitting) throw quitting
       const controller = new AbortController()
-      const value = await withTimeout(
-        () => handler(parameters, createRunContext(item.ctx, controller.signal, runSteps)),
-        30000,
-        'Action timed out',
-        () => controller.abort(),
-      )
-      return { ok: true, ...(value === undefined ? {} : { value }) }
+      running.add(controller)
+      try {
+        const value = await withTimeout(
+          () => handler(parameters, createRunContext(item.ctx, controller.signal, runSteps)),
+          30000,
+          'Action timed out',
+          () => controller.abort(new Error('Action timed out')),
+        )
+        return { ok: true, ...jsonValue(value) }
+      } finally {
+        running.delete(controller)
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') host.markStale()
       return {

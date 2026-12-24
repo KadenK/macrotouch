@@ -9,22 +9,17 @@ import { isClientInfo, isPowerBehaviorChoices, isReportedPowerState } from '../.
 import { BAKED_EXTS, IMAGE_ID_RE, IMAGE_REV_RE } from './image-ids'
 
 /**
- * Turns a raw socket frame into a typed message, or says why it can't.
+ * Checks what arrives on the websocket before anything uses it.
  *
- * The types in `shared/protocol` are erased at build; nothing checks a message
- * that actually arrives off the network. This is that check.
+ * TypeScript's types don't exist at run time, so a message is whatever its sender made it. Here it becomes a
+ * typed message, or an error that says what is missing.
  */
 
-const fail = (message: string, details?: unknown): ProtocolError => ({
-  code: 'invalid-message',
-  message,
-  ...(details === undefined ? {} : { details }),
-})
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const fail = (message: string): ProtocolError => ({ code: 'invalid-message', message })
 
 const isStr = (v: unknown): v is string => typeof v === 'string'
-const isPos = (v: unknown): boolean => isObj(v) && typeof v.row === 'number' && typeof v.column === 'number'
+const isObj = (v: unknown): v is Record<string, unknown> => v instanceof Object && !Array.isArray(v)
+const isPos = (v: unknown): boolean => isObj(v) && [v.row, v.column].every(Number.isFinite)
 
 const isSpan = (v: unknown): boolean =>
   isObj(v) && Number.isInteger(v.rows) && Number.isInteger(v.columns) && Number(v.rows) >= 1 && Number(v.columns) >= 1
@@ -54,7 +49,11 @@ const hasValidImages = (v: Record<string, unknown>): boolean =>
     (isObj(v.stateAppearance) &&
       Object.values(v.stateAppearance).every((a) => !isObj(a) || a.icon === undefined || isImageIcon(a.icon))))
 
-/** A macro/screen is checked for the fields the store actually dereferences. */
+/** Well above what the editor offers. */
+const MAX_GRID_LENGTH = 100
+const isGridLength = (v: unknown): boolean => Number.isInteger(v) && Number(v) >= 1 && Number(v) <= MAX_GRID_LENGTH
+
+/** Only what the servers rely on. Anything else in a macro or a screen is kept as it came. */
 export const isMacro = (v: unknown): boolean =>
   isObj(v) &&
   isStr(v.id) &&
@@ -67,9 +66,17 @@ export const isScreen = (v: unknown): boolean =>
   isObj(v) &&
   isStr(v.id) &&
   isObj(v.size) &&
-  typeof (v.size as Record<string, unknown>).rows === 'number' &&
-  typeof (v.size as Record<string, unknown>).columns === 'number' &&
-  Array.isArray(v.macroRows)
+  isGridLength(v.size.rows) &&
+  isGridLength(v.size.columns) &&
+  Array.isArray(v.macroRows) &&
+  v.macroRows.length <= MAX_GRID_LENGTH &&
+  v.macroRows.every(
+    (row) =>
+      isObj(row) &&
+      Array.isArray(row.macrosIds) &&
+      // Up to 0.0.9 an empty cell in an added column could be saved as null.
+      row.macrosIds.every((id: unknown) => id === null || isStr(id)),
+  )
 
 const isAvailability = (v: unknown): boolean =>
   isObj(v) &&
@@ -93,69 +100,49 @@ const isCatalogGroup = (v: unknown): boolean =>
       (action.availability === undefined || isAvailability(action.availability)),
   )
 
-function validateCommand(m: Record<string, unknown>): StateCommand | ProtocolError {
-  switch (m.type) {
-    case 'update-plugin':
-      if (
-        !isStr(m.pluginId) ||
-        (m.enabled !== undefined && typeof m.enabled !== 'boolean') ||
-        (m.settings !== undefined && !isObj(m.settings))
-      )
-        return fail('Invalid update-plugin')
-      return m as unknown as StateCommand
-    case 'delete-plugin':
-      if (!isStr(m.pluginId)) return fail('Invalid delete-plugin')
-      return m as unknown as StateCommand
-    case 'upsert-macro':
-      if (!isMacro(m.macro)) return fail('upsert-macro requires a macro with an id')
-      if (m.placement !== undefined) {
-        const p = m.placement
-        if (!isObj(p) || !isStr(p.screenId) || !isPos(p.position)) {
-          return fail('upsert-macro placement requires screenId and position')
-        }
-      }
-      return m as unknown as StateCommand
-    case 'delete-macro':
-      if (!isStr(m.screenId) || !isPos(m.position)) return fail('delete-macro requires screenId and position')
-      return m as unknown as StateCommand
-    case 'move-macro':
-      if (!isStr(m.screenId) || !isPos(m.from) || !isPos(m.to)) {
-        return fail('move-macro requires screenId, from and to')
-      }
-      return m as unknown as StateCommand
-    case 'resize-macro':
-      if (!isStr(m.screenId) || !isPos(m.position) || !isSpan(m.span) || (m.anchor !== undefined && !isPos(m.anchor))) {
-        return fail('resize-macro requires screenId, position and a span of whole rows and columns')
-      }
-      return m as unknown as StateCommand
-    case 'upsert-screen':
-      if (!isScreen(m.screen)) return fail('upsert-screen requires a screen with id, size and macroRows')
-      return m as unknown as StateCommand
-    case 'delete-screen':
-      if (!isStr(m.screenId)) return fail('delete-screen requires screenId')
-      return m as unknown as StateCommand
-    case 'update-settings':
-      if (!isObj(m.settings)) return fail('update-settings requires a settings object')
-      return m as unknown as StateCommand
-    default:
-      return fail(`Unknown message type: ${String(m.type)}`)
-  }
+/** What is wrong with a command that changes the state, by its type, or false when it is fine. */
+const COMMAND_PROBLEMS: Record<StateCommand['type'], (m: Record<string, unknown>) => string | false> = {
+  'upsert-macro': ({ macro, placement }) => {
+    if (!isMacro(macro)) return 'upsert-macro has no valid macro'
+    // Saving it would lose the action's settings.
+    if ('stateKey' in (macro as object)) return "A remote's copy of a macro can't be saved"
+    const placed =
+      placement === undefined || (isObj(placement) && isStr(placement.screenId) && isPos(placement.position))
+    return !placed && 'The placement in upsert-macro has no valid screenId and position'
+  },
+  'delete-macro': (m) => !(isStr(m.screenId) && isPos(m.position)) && 'delete-macro has no valid screenId and position',
+  'move-macro': (m) =>
+    !(isStr(m.screenId) && isPos(m.from) && isPos(m.to)) && 'move-macro has no valid screenId, from and to',
+  'resize-macro': (m) =>
+    (!isStr(m.screenId) || !isPos(m.position) || !isSpan(m.span) || (m.anchor !== undefined && !isPos(m.anchor))) &&
+    'resize-macro requires screenId, position and a span of whole rows and columns',
+  'upsert-screen': (m) => !isScreen(m.screen) && 'upsert-screen has no valid screen',
+  'delete-screen': (m) => !isStr(m.screenId) && 'delete-screen has no valid screenId',
+  'update-settings': (m) => !isObj(m.settings) && 'update-settings has no settings',
+  'update-plugin': (m) =>
+    (!isStr(m.pluginId) ||
+      (m.enabled !== undefined && typeof m.enabled !== 'boolean') ||
+      (m.settings !== undefined && !isObj(m.settings))) &&
+    'Invalid update-plugin',
+  'delete-plugin': (m) => !isStr(m.pluginId) && 'Invalid delete-plugin',
 }
+
+/** Whether a message is an edit of the state, for the store to apply. */
+export const isStateCommand = (message: { type: string }): message is StateCommand =>
+  Object.hasOwn(COMMAND_PROBLEMS, message.type)
 
 export function parseClientMessage(raw: string): ClientToMasterMessage | ActionServerToMasterMessage | ProtocolError {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return fail('Message is not valid JSON')
+    return fail('A message has to be JSON')
   }
-
-  if (!isObj(parsed)) return fail('Message is not an object')
-  if (!isStr(parsed.type)) return fail('Message has no type')
+  if (!isObj(parsed) || !isStr(parsed.type)) return fail('A message has to be an object with a type')
 
   switch (parsed.type) {
     case 'hello': {
-      if (typeof parsed.protocolVersion !== 'number') return fail('hello requires a numeric protocolVersion')
+      if (typeof parsed.protocolVersion !== 'number') return fail('hello has no protocolVersion')
       const role = parsed.role
       if (role !== 'editor' && role !== 'remote' && role !== 'action-server') {
         return fail(`hello role must be editor, remote or action-server, got ${String(role)}`)
@@ -180,16 +167,16 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
         return parsed as unknown as ActionServerToMasterMessage
       }
       if (role === 'remote' && parsed.screenId !== undefined && !isStr(parsed.screenId)) {
-        return fail('remote hello screenId must be a string when present')
+        return fail('Invalid screenId in remote hello')
       }
       if (role === 'remote' && parsed.client !== undefined && !isClientInfo(parsed.client)) {
         return fail('Invalid client in remote hello')
       }
-      return parsed as unknown as ClientToMasterMessage
+      break
     }
     case 'install-plugin':
       if (!isStr(parsed.requestId) || !isObj(parsed.files)) return fail('Invalid install-plugin')
-      return parsed as unknown as ClientToMasterMessage
+      break
     case 'plugin-secrets':
       if (
         !isStr(parsed.pluginId) ||
@@ -198,7 +185,7 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
         !Object.values(parsed.values).every((v) => v === null || isStr(v))
       )
         return fail('Invalid plugin-secrets')
-      return parsed as unknown as ClientToMasterMessage
+      break
     case 'list-options':
       if (
         !isStr(parsed.requestId) ||
@@ -208,11 +195,11 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
         (parsed.parameters !== undefined && !isObj(parsed.parameters))
       )
         return fail('Invalid list-options')
-      return parsed as unknown as ClientToMasterMessage
+      break
     case 'test-plugin':
       if (!isStr(parsed.requestId) || !isStr(parsed.pluginId) || (parsed.nodeId !== undefined && !isStr(parsed.nodeId)))
         return fail('Invalid test-plugin')
-      return parsed as unknown as ClientToMasterMessage
+      break
     case 'claim':
       if (!isStr(parsed.code)) return fail('Invalid claim')
       break
@@ -244,13 +231,14 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
               return ![
                 'defaultScreenId',
                 'keepAwake',
+                'attemptFullscreen',
                 'orientation',
                 'allowedScreenIds',
                 'boundNodeId',
                 'powerBehaviors',
               ].includes(key)
             if (key === 'defaultScreenId') return !isStr(value)
-            if (key === 'keepAwake') return typeof value !== 'boolean'
+            if (key === 'keepAwake' || key === 'attemptFullscreen') return typeof value !== 'boolean'
             if (key === 'orientation') return !['any', 'portrait', 'landscape'].includes(String(value))
             if (key === 'allowedScreenIds') return !Array.isArray(value) || !value.every(isStr)
             if (key === 'boundNodeId') return !isStr(value)
@@ -272,38 +260,38 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
       if (!isStr(parsed.requestId) || typeof parsed.ok !== 'boolean') {
         return fail('action-result requires requestId and ok')
       }
-      return parsed as unknown as ActionServerToMasterMessage
+      break
     case 'run-steps':
       if (!isStr(parsed.requestId) || !isStr(parsed.runId) || !isStr(parsed.key)) return fail('Invalid run-steps')
-      return parsed as unknown as ActionServerToMasterMessage
+      break
     case 'action-state':
       if (!Array.isArray(parsed.states) || !parsed.states.every((e) => isObj(e) && isStr(e.key))) {
         return fail('action-state requires states, each with a key')
       }
-      return parsed as unknown as ActionServerToMasterMessage
+      break
     case 'power-state':
       if (!isReportedPowerState(parsed.state)) return fail('Invalid power-state')
-      return parsed as unknown as ActionServerToMasterMessage
+      break
     case 'client-info':
       if (!isClientInfo(parsed.client)) return fail('Invalid client-info')
-      return parsed as unknown as ClientToMasterMessage
+      break
     case 'macro-trigger':
-      if (!isStr(parsed.requestId)) return fail('macro-trigger requires requestId')
-      if (!isStr(parsed.macroId)) return fail('macro-trigger requires macroId')
+      if (!isStr(parsed.requestId) || !isStr(parsed.macroId)) return fail('macro-trigger has no requestId or macroId')
       if (
         parsed.value !== undefined &&
         parsed.value !== null &&
         !['boolean', 'number', 'string'].includes(typeof parsed.value)
       )
         return fail('macro-trigger value must be a boolean, number, string or null')
-      return parsed as unknown as ClientToMasterMessage
+      break
     case 'view-screen':
-      if (parsed.screenId !== null && !isStr(parsed.screenId)) {
-        return fail('view-screen requires screenId as a string or null')
-      }
-      return parsed as unknown as ClientToMasterMessage
-    default:
-      return validateCommand(parsed) as ClientToMasterMessage | ProtocolError
+      if (!isStr(parsed.screenId) && parsed.screenId !== null) return fail('Invalid screenId in view-screen')
+      break
+    default: {
+      if (!isStateCommand(parsed as { type: string })) return fail(`There is no message of type ${parsed.type}`)
+      const problem = COMMAND_PROBLEMS[parsed.type as StateCommand['type']](parsed)
+      if (problem) return fail(problem)
+    }
   }
   return parsed as unknown as ClientToMasterMessage | ActionServerToMasterMessage
 }

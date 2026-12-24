@@ -1,15 +1,14 @@
 import { existsSync } from 'node:fs'
-import { ActionType, defineAction, type Parameters, type PluginOS } from '../../../plugin-sdk'
+import { ActionType, defineAction, type Parameters, type PluginOS } from '../../../plugin-sdk/index'
 import { openWithSystem } from '../utils/opener'
 
-function parsePath(parameters: Parameters): string {
-  const target = typeof parameters?.path === 'string' ? parameters.path.trim() : ''
-  if (!target) throw new Error('Missing file or folder')
-  if (!existsSync(target)) throw new Error(`No such file or folder: ${target}`)
-  return target
+const run = (platform: PluginOS) => async (parameters: Parameters) => {
+  const file = typeof parameters?.path === 'string' && parameters.path.trim()
+  if (!file) throw new Error('No file or folder is set')
+  // Checked here because the openers don't say when there is nothing to open.
+  if (!existsSync(file)) throw new Error(`There is no file or folder ${file}`)
+  await openWithSystem('path', file, platform)
 }
-
-const run = (platform: PluginOS) => (parameters: Parameters) => openWithSystem(parsePath(parameters), platform)
 
 const action = defineAction({
   id: 'openPath',

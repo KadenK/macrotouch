@@ -1,3 +1,6 @@
 allowBuilds:
   electron-winstaller: true
   esbuild: true
+  # Their install scripts aren't needed to draw the diagrams.
+  likec4: false
+  skills: false

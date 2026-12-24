@@ -2,7 +2,7 @@
   <div class="screen-header">
     <ScreenName class="header-name" :name="screen.name" @rename="emit('rename', $event)" />
 
-    <GridSizeInput :size="screen.size" @resize="emit('resize', $event)" />
+    <GridSizeInput :size="screen.size" :allow="allowSize" @resize="emit('resize', $event)" />
 
     <div class="header-actions">
       <ScreenColorsMenu
@@ -45,7 +45,7 @@ import MenuList from '~/components/ui/MenuList.vue'
 import Popover from '~/components/ui/Popover.vue'
 import type { MacroScreen } from '~~/packages/shared/types'
 
-defineProps<{
+const props = defineProps<{
   screen: MacroScreen
 }>()
 
@@ -56,6 +56,16 @@ const emit = defineEmits<{
   macroColors: [colors: { icon: string; background: string }]
   delete: []
 }>()
+
+/** A smaller grid deletes the macros it has no cell for. */
+function allowSize(size: { rows: number; columns: number }) {
+  const lost = props.screen.macroRows.flatMap((row, r) =>
+    row.macrosIds.filter((id, c) => id && (r >= size.rows || c >= size.columns)),
+  ).length
+  return (
+    !lost || confirm(`This deletes ${lost === 1 ? 'a macro' : `${lost} macros`} outside the smaller grid. Continue?`)
+  )
+}
 
 function onDelete(close: () => void) {
   close()

@@ -1,13 +1,12 @@
 <template>
   <div class="form-group">
     <span :id="labelId" class="form-label">Style</span>
-    <div class="looks" role="radiogroup" :aria-labelledby="labelId">
+    <div class="looks" role="group" :aria-labelledby="labelId">
       <button
         v-for="look in looks"
         :key="look.key"
         type="button"
-        role="radio"
-        :aria-checked="look.selected"
+        :aria-pressed="look.selected"
         :class="['look', { 'look--selected': look.selected }]"
         @click="emit('pick', look.faceId, look.styleId)"
       >

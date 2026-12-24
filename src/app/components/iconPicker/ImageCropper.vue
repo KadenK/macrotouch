@@ -350,7 +350,7 @@ defineExpose({ confirm, ready: computed(() => loaded.value && !busy.value), busy
 .error {
   margin: 0;
   width: 100%;
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 0.875rem;
 }
 </style>

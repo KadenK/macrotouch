@@ -19,6 +19,10 @@ export type ProtocolErrorCode =
   | 'pair-failed'
   /** Wrong setup code, or the install is already claimed. */
   | 'bad-code'
+  /** Too many wrong setup codes from this device. `message` says how long to wait. */
+  | 'too-many-tries'
+  /** Another action server is paired under the id of the one enrolling. */
+  | 'node-id-taken'
   | 'node-offline'
   | 'unknown-macro'
   | 'unknown-screen'
@@ -42,17 +46,10 @@ export interface ProtocolError {
   details?: unknown
 }
 
-/**
- * A failure with no request to attach it to: a malformed message, a command
- * naming something that does not exist, a version mismatch at handshake, a
- * missing or refused credential.
- *
- * Failures that *do* belong to a request travel on `action-result` instead, so
- * the caller can match them to what it sent.
- */
+/** Master to anyone: something it sent was refused. A request that was accepted and then failed has an `action-result`. */
 export interface ProtocolErrorMessage {
   type: 'error'
   error: ProtocolError
-  /** Set when the failure can still be traced back to a request. */
+  /** The request that was refused, if it was one. */
   requestId?: string
 }

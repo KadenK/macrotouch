@@ -20,6 +20,13 @@ import NotPaired from '~/components/NotPaired.vue'
   height: 100vh;
 }
 
+/* Without what a phone's address bar covers. */
+@supports (height: 100dvh) {
+  .app-shell {
+    height: 100dvh;
+  }
+}
+
 .app-main {
   flex: 1;
   min-height: 0;

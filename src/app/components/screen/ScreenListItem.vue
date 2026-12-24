@@ -136,4 +136,10 @@ function commit() {
 .item-menu:has([aria-expanded='true']) {
   opacity: 1;
 }
+
+@media (hover: none) {
+  .item-menu {
+    opacity: 1;
+  }
+}
 </style>

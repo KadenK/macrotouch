@@ -257,6 +257,26 @@ const shortHash = (data: Buffer | string) => crypto.createHash('sha256').update(
 
 /* ---------------------------------------------------------------- store */
 
+/** The size of a raster image as it will look. Throws an {@link ImageError} when it can't be read or is over a limit. */
+async function inspectRaster(bytes: Buffer): Promise<{ width: number; height: number; animated: boolean }> {
+  try {
+    const meta = await sharp(bytes, { limitInputPixels: IMAGE_LIMITS.maxPixels, animated: true }).metadata()
+    const frames = meta.pages ?? 1
+    const width = meta.width ?? 0
+    const height = meta.pageHeight ?? meta.height ?? 0
+    if (!width || !height) throw new Error('no dimensions')
+    if (frames > IMAGE_LIMITS.maxFrames)
+      throw new ImageError(413, `Animation has more than ${IMAGE_LIMITS.maxFrames} frames`)
+    if (width * height * frames > IMAGE_LIMITS.maxPixels) throw new ImageError(413, 'Image has too many pixels')
+    // EXIF orientation 5-8 turns the picture on its side; report it as it will look.
+    const turned = (meta.orientation ?? 1) >= 5
+    return { width: turned ? height : width, height: turned ? width : height, animated: frames > 1 }
+  } catch (err) {
+    if (err instanceof ImageError) throw err
+    throw new ImageError(400, 'Image could not be read')
+  }
+}
+
 export class MacroImages {
   readonly originalsDir: string
   readonly bakedDir: string
@@ -296,25 +316,7 @@ export class MacroImages {
       width = clean.width
       height = clean.height
     } else {
-      try {
-        const meta = await sharp(bytes, {
-          limitInputPixels: IMAGE_LIMITS.maxPixels,
-          animated: true,
-        }).metadata()
-        const frames = meta.pages ?? 1
-        width = meta.width ?? 0
-        height = meta.pageHeight ?? meta.height ?? 0
-        if (!width || !height) throw new Error('no dimensions')
-        if (frames > IMAGE_LIMITS.maxFrames)
-          throw new ImageError(413, `Animation has more than ${IMAGE_LIMITS.maxFrames} frames`)
-        if (width * height * frames > IMAGE_LIMITS.maxPixels) throw new ImageError(413, 'Image has too many pixels')
-        // EXIF orientation 5-8 turns the picture on its side; report it as it will look.
-        if ((meta.orientation ?? 1) >= 5) [width, height] = [height, width]
-        animated = frames > 1
-      } catch (err) {
-        if (err instanceof ImageError) throw err
-        throw new ImageError(400, 'Image could not be read')
-      }
+      ;({ width, height, animated } = await inspectRaster(bytes))
     }
 
     const id = crypto.randomUUID()
@@ -468,7 +470,7 @@ export class MacroImages {
   }
 
   /** Checks one of those files. It was cleaned when it was uploaded, but a backup can have been edited. */
-  check(name: string, data: Buffer): { file: string; data: Buffer } {
+  async check(name: string, data: Buffer): Promise<{ file: string; data: Buffer }> {
     const [folder, base = '', ...rest] = name.split('/')
     const [, ext] = (folder === 'baked' ? /\.([a-z]+)$/ : ORIGINAL_FILE_RE).exec(base)?.slice(-2) ?? []
     const known = folder === 'baked' ? BAKED_FILE_RE.test(base) : folder === 'originals' && ORIGINAL_FILE_RE.test(base)
@@ -476,6 +478,7 @@ export class MacroImages {
     if (data.length > IMAGE_LIMITS.maxBytes) throw new ImageError(413, 'Image is too large')
     if (detectFormat(data) !== ext) throw new ImageError(415, 'The file is not the kind of image its name says')
     if (ext === 'svg') refuseScripts(data.toString('utf8'))
+    else await inspectRaster(data)
     return { file: path.join(folder === 'baked' ? this.bakedDir : this.originalsDir, base), data }
   }
 

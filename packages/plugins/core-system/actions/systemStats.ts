@@ -8,181 +8,119 @@ import {
   type Parameters,
   type PluginContext,
   type RangeReading,
-} from '../../../plugin-sdk'
+} from '../../../plugin-sdk/index'
 import { probeGpu, type GpuReading } from '../utils/gpu'
 
 /**
- * What the computer is doing, as a meter or as text.
+ * How busy or full the computer is, for the meter face (`range`, first and so the default) and the value face
+ * (`text`).
  *
- * Each choice of `stat` offers two states: a read-only `range` (0 to 1) for
- * the meter face, first so it is the default, and `text` for the value face
- * ("42%", "12.1 / 32 GB"). Both come from one sampler per stat, so watching a
- * stat both ways costs no more than once.
- *
- * CPU is pure arithmetic on Node's own counters. Memory, battery and GPU ask
- * the OS on some platforms, so those readings are cached and refreshed in the
- * background rather than spawning a process at the poll rate. Battery and GPU
- * can be legitimately absent (a desktop has no battery, a VM no GPU), and read
- * as unknown.
- *
- * `StateMonitor` polls every second, so nothing here may block for long.
+ * The action server reads every stat on a visible screen once a second, one after the other, so no reading may keep
+ * it waiting. Those that need another program are therefore read in the background (`refreshing`). A stat this
+ * computer doesn't have, like the battery of a desktop, is null.
  */
 
 const GIGABYTE = 1024 ** 3
 
-/** Total and idle time across all cores, in the units `os.cpus()` reports. */
-function cpuTimes(): { total: number; idle: number } {
-  let total = 0
-  let idle = 0
-  for (const cpu of os.cpus()) {
-    for (const time of Object.values(cpu.times)) total += time
-    idle += cpu.times.idle
+/** Below this the CPU counters, which move in steps of about 10 ms, say little. */
+const MIN_CPU_WINDOW_MS = 250
+
+/** How long all cores together have worked and idled since the computer started. */
+function cpuCounters() {
+  const counters = { at: Date.now(), busy: 0, idle: 0 }
+  for (const { times } of os.cpus()) {
+    counters.busy += times.user + times.nice + times.sys + times.irq
+    counters.idle += times.idle
   }
-  return { total, idle }
+  return counters
 }
 
-/** The shortest window worth dividing. Below it the counters have barely moved. */
-const MIN_SAMPLE_MS = 250
-
-let previous = cpuTimes()
-let previousAt = Date.now()
-let lastBusy: number | null = null
+let cpuBefore = cpuCounters()
+let cpuShare: number | null = null
 
 /**
- * The busy share since the previous read, 0 to 1.
- *
- * `os.loadavg()` would be the shorter way, but it is a queue length rather than
- * a percentage and it is hardcoded to zero on Windows, so it cannot answer
- * "how busy is this machine" on all three platforms. Differencing the CPU
- * counters is just as cheap and means the same thing everywhere.
+ * The share of time the cores worked since the last reading, 0 to 1. Not from `os.loadavg()`, which counts waiting
+ * programs and is always 0 on Windows.
  */
 function sampleCpu(): number | null {
-  const elapsed = Date.now() - previousAt
-  const now = cpuTimes()
-  const total = now.total - previous.total
-  const idle = now.idle - previous.idle
-  // Too short a window to mean anything: these counters move in whole ticks, so
-  // a few milliseconds of them lands on 0% or 100% rather than near the truth.
-  // The monitor's reads just after a run are 100ms apart, a meter and a value
-  // on the same stat read in the same round, and the first read of all comes
-  // moments after this module loaded. Keep the last figure and leave the
-  // baseline alone, so the next read spans a real interval instead.
-  if (elapsed < MIN_SAMPLE_MS || total <= 0) return lastBusy
-  previous = now
-  previousAt = Date.now()
-  lastBusy = Math.min(1, Math.max(0, (total - idle) / total))
-  return lastBusy
+  const now = cpuCounters()
+  const busy = now.busy - cpuBefore.busy
+  const total = busy + now.idle - cpuBefore.idle
+  // Reading twice in a row is normal: for a meter and a value, or right after a macro ran. The second gets the same
+  // answer, and the next one still measures from the first.
+  if (now.at - cpuBefore.at >= MIN_CPU_WINDOW_MS && total > 0) {
+    cpuShare = Math.min(1, Math.max(0, busy / total))
+    cpuBefore = now
+  }
+  return cpuShare
 }
 
-/** Used and installed bytes, or null when unknown. */
+/** In bytes. */
 interface Usage {
   used: number
   total: number
 }
 
-/**
- * Memory in use and installed.
- *
- * `os.freemem()` alone cannot answer this. On macOS and Linux it counts only
- * the pages that are free this instant, not the cache the OS hands back the
- * moment anything asks, so a perfectly healthy machine reads as ~99% full and
- * the readout never moves. Each platform is asked for the figure its own
- * activity monitor shows; `os.freemem()` stays the fallback, and is already the
- * right answer on Windows.
- */
+/** Memory that programs use, without what the system only borrows as a cache. */
 async function sampleMemory(ctx: PluginContext): Promise<Usage | null> {
   const total = os.totalmem()
-  if (total <= 0) return null
-  return { used: Math.max(0, total - ((await availableMemory(ctx)) ?? os.freemem())), total }
+  // Node's own figure counts the cache as used on Linux and macOS, which makes any computer look full.
+  const available = (await sampleAvailable(ctx)) ?? os.freemem()
+  return total > 0 ? { used: Math.max(0, total - available), total } : null
 }
 
-/** Bytes a new program could get without the OS evicting anything in use, or null if unknown. */
-async function availableMemory(ctx: PluginContext): Promise<number | null> {
-  if (ctx.platform === 'linux') {
-    try {
-      // MemAvailable is the kernel's own estimate, which is exactly this.
-      const info = await fs.readFile('/proc/meminfo', 'utf8')
-      const match = /^MemAvailable:\s+(\d+)\s*kB/m.exec(info)
-      return match ? Number(match[1]) * 1024 : null
-    } catch {
-      return null
-    }
-  }
-  if (ctx.platform === 'darwin') return vmStat(ctx)
-  return null
+const sampleAvailable = (ctx: PluginContext): Promise<number | null> => {
+  if (ctx.platform === 'linux') return linuxAvailable()
+  if (ctx.platform === 'darwin') return macAvailable(ctx)
+  return Promise.resolve(null)
 }
 
-/** `vm_stat` costs a process, so a reading is reused briefly — memory moves, but not that fast. */
-const vmStat = refreshing(2000, darwinAvailable)
-
-async function darwinAvailable(ctx: PluginContext): Promise<number | null> {
-  let value: number | null = null
-  try {
-    const out = await ctx.exec('/usr/bin/vm_stat')
-    const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1] ?? 4096)
-    // Inactive and speculative pages hold cache the OS gives up on demand, so
-    // they are available even though they are not free.
-    let pages = 0
-    for (const name of ['free', 'inactive', 'speculative', 'purgeable']) {
-      pages += Number(new RegExp(`^Pages ${name}:\\s+(\\d+)\\.`, 'm').exec(out)?.[1] ?? 0)
-    }
-    if (pages > 0) value = pages * pageSize
-  } catch {
-    // vm_stat missing or refused; the caller falls back to os.freemem().
-  }
-  return value
+async function linuxAvailable(): Promise<number | null> {
+  const info = await fs.readFile('/proc/meminfo', 'utf8').catch(() => '')
+  const kilobytes = info.match(/^MemAvailable:\s*(\d+)/m)?.[1]
+  return kilobytes ? Number(kilobytes) * 1024 : null
 }
 
-/** Battery costs a process to read on most platforms and moves over minutes, so a reading is reused for a while. */
-const sampleBattery = refreshing(5000, probeBattery)
+const macAvailable = refreshing(2000, async (ctx) => {
+  const report = await ctx.exec('/usr/bin/vm_stat').catch(() => '')
+  let pages = 0
+  // Besides the free pages, the kinds macOS empties when a program asks for memory.
+  for (const [, count] of report.matchAll(/^Pages (?:free|inactive|speculative|purgeable):\s*(\d+)/gm))
+    pages += Number(count)
+  const pageSize = Number(report.match(/page size of (\d+)/)?.[1] ?? 4096)
+  return pages * pageSize || null
+})
 
-/** GPU tools cost a process (PowerShell's counters take a second), so one probe serves GPU and VRAM for a while. */
-const sampleGpu = refreshing(2000, probeGpu)
-
-/** Charge, 0 to 100, or null when there is no battery. */
-async function probeBattery(ctx: PluginContext): Promise<number | null> {
-  try {
-    if (ctx.platform === 'darwin') {
-      // " -InternalBattery-0 (id=...)\t87%; discharging; 3:21 remaining present: true"
-      return percent(await ctx.exec('/usr/bin/pmset -g batt'))
-    }
-    if (ctx.platform === 'linux') {
-      // sysfs needs no battery tool at all; upower covers machines without it.
-      for (const command of [
-        'cat /sys/class/power_supply/BAT*/capacity',
-        'upower -i "$(upower -e | grep -m1 BAT)" | grep percentage',
-      ]) {
-        try {
-          const reading = percent(await ctx.exec(command))
-          if (reading !== null) return reading
-        } catch {
-          // Not readable this way; try the next.
-        }
-      }
-      return null
-    }
-    if (ctx.platform === 'win32') {
-      const out = await ctx.spawn('powershell', [
+/** Ways to read the battery's charge, best first. Each prints it as "87%", or as a number on a line of its own. */
+const batteryReaders: Record<string, ((ctx: PluginContext) => Promise<string>)[]> = {
+  linux: [
+    (ctx) => ctx.exec('cat /sys/class/power_supply/BAT*/capacity'),
+    (ctx) => ctx.exec('upower -i "$(upower -e | grep -m1 BAT)" | grep percentage'),
+  ],
+  darwin: [(ctx) => ctx.exec('/usr/bin/pmset -g batt')],
+  win32: [
+    (ctx) =>
+      ctx.spawn('powershell', [
         '-NoProfile',
         '-Command',
         '(Get-CimInstance Win32_Battery | Select-Object -First 1).EstimatedChargeRemaining',
-      ])
-      return percent(out)
-    }
-  } catch {
-    // No battery, or no way to read one. A desktop reads as unknown, not as an error.
-  }
-  return null
+      ]),
+  ],
 }
 
-/** The battery percentage in some command output, or null when there is none. */
-function percent(out: string): number | null {
-  // "87%" anywhere (pmset, upower), else a bare number on its own line (sysfs).
-  const match = /(\d{1,3})\s*%/.exec(out) ?? /^\s*(\d{1,3})\s*$/m.exec(out)
-  if (!match) return null
-  const value = Number(match[1])
-  return value >= 0 && value <= 100 ? value : null
-}
+/** The charge, 0 to 100. It changes slowly, so an older reading will do. */
+const sampleBattery = refreshing(5000, async (ctx) => {
+  for (const read of batteryReaders[ctx.platform] ?? []) {
+    // These fail on a computer without a battery.
+    const output = await read(ctx).catch(() => '')
+    const charge = output.match(/(\d+)\s*%/) ?? output.match(/^\s*(\d+)\s*$/m)
+    if (charge && Number(charge[1]) <= 100) return Number(charge[1])
+  }
+  return null
+})
+
+/** One reading for both GPU and GPU Memory. */
+const sampleGpu = refreshing(2000, probeGpu)
 
 /**
  * A value that costs a process to read: the last one is returned straight
@@ -336,11 +274,7 @@ const action = defineAction({
       levels: LOAD_LEVELS,
     }),
   ],
-  /**
-   * Nothing to run: the macro only displays. On the value face a tap still
-   * reaches the action server, which re-reads every watched action straight
-   * afterwards (`StateMonitor.refresh`), so tapping refreshes the reading.
-   */
+  // Only shows something. A tap still updates it, as the action server reads every stat again after a run.
   execute(): void {},
 })
 

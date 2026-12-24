@@ -54,6 +54,11 @@ input:checked + .slider {
   background: var(--color-primary);
 }
 
+input:focus-visible + .slider {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 input:checked + .slider::before {
   transform: translateX(20px);
 }

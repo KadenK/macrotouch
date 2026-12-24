@@ -7,10 +7,8 @@ import type { MacroState } from '../types/state'
 import type { OSPlatform } from '../platform'
 
 /**
- * First message on every connection, in both directions, before anything else.
- *
- * `protocolVersion` sits outside the role split so a mismatch can be reported
- * without first understanding the rest of the message.
+ * The first message on a connection, from whoever opened it. Its version is checked before the rest, which may look
+ * different in another version.
  */
 interface HelloBase {
   type: 'hello'
@@ -37,7 +35,7 @@ export type RemoteHello = HelloBase & {
   client?: ClientInfo
 }
 
-/** An Action Server, announcing itself and what it can run. */
+/** An action server: which computer it is on, and the actions it has. */
 export type ActionServerHello = HelloBase & {
   role: 'action-server'
   /** Its own secret, issued once at enrollment (`enrolled`). */
@@ -60,44 +58,37 @@ export type Hello = EditorHello | RemoteHello | ActionServerHello
 export type ProtocolRole = Hello['role']
 
 /**
- * The master's reply to a client `hello`: everything that client needs before
- * it can render.
+ * Master to editors and remotes, in answer to `hello`: all they need to show their page.
  *
- * `catalogs` and `devices` are sent to editors only. A remote's `state` holds
- * only the screens (and their macros) it may see. `actionState` is sent
- * to remotes, and omitted while no Action Server could produce it — an
- * absent field means "not available", an empty one would mean "nothing to
- * show", and those are different. An action server usually registers after an
- * editor connects, so editors also get {@link CatalogsMessage} when the set of
- * nodes changes.
+ * A remote gets only the screens it may show, and only the looks of their macros.
  */
 export interface Snapshot {
   type: 'snapshot'
   protocolVersion: number
   state: MacroState
-  /** Editor only. One catalog per connected node; empty when none is connected. */
+  /** Editor only. What each connected node can do. */
   catalogs?: Record<NodeId, ActionCatalog>
-  /** Editor only. The connected nodes, for labels, platforms and which one is local. */
+  /** Editor only. The connected nodes themselves. */
   nodes?: NodeInfo[]
   /** Editors and remotes: this device's own record. */
   device?: DeviceInfo
   /** Editor only. Every paired device, without secrets. */
   devices?: DeviceInfo[]
-  /**
-   * Remote only. The latest reading of each watched action — one on a
-   * screen some remote is viewing. Absent while no Action Server is connected.
-   */
+  /** Editor only. As in {@link SaveStatus}. */
+  saveFailing?: boolean
+  /** Remote only. The readings for its screens. Missing while no action server could have given any. */
   actionState?: Record<ActionStateKey, ActionStateEntry>
   /** The power state of every action server, as in {@link PowerStatesMessage}. */
   powerStates?: Record<NodeId, PowerState>
 }
 
-/**
- * Master to editor: the connected nodes changed, so here are all their catalogs.
- *
- * Replaces the editor's catalogs outright. Sent when a node registers or
- * disconnects.
- */
+/** Master to editor: saving changes started to fail, for instance because the disk is full, or works again. */
+export interface SaveStatus {
+  type: 'save-status'
+  failing: boolean
+}
+
+/** Master to editors, whenever a node comes or goes or its plugins change: the catalogs of all that are connected now. */
 export interface CatalogsMessage {
   type: 'catalogs'
   catalogs: Record<NodeId, ActionCatalog>

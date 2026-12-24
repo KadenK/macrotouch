@@ -64,8 +64,8 @@ export async function evaluateCheck(ref: CheckRef, env: CheckEnv): Promise<Check
       if (selected === undefined) return undefined
       return (Array.isArray(selected) ? selected : [selected]).map((s) => template(String(s)))
     }
-    const failure = (message: string, status?: 'not-configured') =>
-      fail(spec.message ?? message, spec.hint, status ?? env.status ?? 'missing-dependency')
+    const failure = (message: string, status?: 'not-configured', hint?: string) =>
+      fail(spec.message ?? message, spec.hint ?? hint, status ?? env.status ?? 'missing-dependency')
     if ('anyOf' in spec) {
       const results = await Promise.all(spec.anyOf.map((s) => evaluateCheck(s, env)))
       if (results.some((r) => r.pass)) return pass
@@ -73,6 +73,7 @@ export async function evaluateCheck(ref: CheckRef, env: CheckEnv): Promise<Check
       return failure(
         first && !first.pass ? first.message : 'No alternative passed',
         first && !first.pass && first.status === 'not-configured' ? 'not-configured' : undefined,
+        first && !first.pass ? first.hint : undefined,
       )
     }
     if ('allOf' in spec) {
@@ -80,7 +81,7 @@ export async function evaluateCheck(ref: CheckRef, env: CheckEnv): Promise<Check
         const result = await evaluateCheck(s, env)
         if (!result.pass)
           return spec.message
-            ? failure(result.message, result.status === 'not-configured' ? 'not-configured' : undefined)
+            ? failure(result.message, result.status === 'not-configured' ? 'not-configured' : undefined, result.hint)
             : result
       }
       return pass
@@ -121,7 +122,7 @@ export async function evaluateCheck(ref: CheckRef, env: CheckEnv): Promise<Check
       if (spec.type === 'file' || spec.type === 'dir') {
         try {
           const info = await stat(candidate)
-          if (spec.type === 'file' ? true : info.isDirectory()) return pass
+          if (spec.type === 'file' ? info.isFile() : info.isDirectory()) return pass
         } catch {
           /* Try another path. */
         }

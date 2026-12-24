@@ -1,23 +1,14 @@
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineAction, type MediaInfo, type Parameters, type PluginContext } from '../../../plugin-sdk'
+import { defineAction, type MediaInfo, type Parameters, type PluginContext } from '../../../plugin-sdk/index'
 
 /**
- * The track a player has loaded, as a `media` reading: title, artist, album,
- * cover art and whether it is playing. Drawn by the standard now-playing face.
- *
- * A separate action rather than another `control` option on
- * `multimediaControl`: that file is already long, and this one reports a
- * reading instead of sending a command.
- *
- * `execute` does nothing on purpose. The macro is a readout, and the media
- * buttons next to it already offer Play/Pause — a mis-tap on the track name
- * should not stop the music. A tap still refreshes the reading, since the
- * action server re-reads what it watches after a run.
+ * Shows the current track. It only shows: whoever taps the title by mistake doesn't want the music to stop, and
+ * there are media controls for that.
  */
 
-/** Between fields of one reading. A control character, so no title can contain it. */
+/** Separates the fields a player gives. No title has this character in it. */
 const SEP = '\x1f'
 
 /**
@@ -27,18 +18,12 @@ const SEP = '\x1f'
 const MAX_ART_BYTES = 1024 * 1024
 
 /**
- * The players `multimediaControl` drives, asked in the same order. Returns
- * `state SEP title SEP artist SEP album SEP art`, or "" with no track loaded.
+ * Asks Music, then Spotify, as the media controls do. Prints the state, title, artist, album and cover with SEP in
+ * between, or nothing. Spotify gives the cover's web address. Music gives the picture itself, which the script
+ * saves as `{ART}`, a file in the plugin's data folder.
  *
- * Spotify gives an `https:` art URL. Music only gives the image data, which the
- * script writes to `{ART}` (replaced with a path under the plugin's data
- * folder) and returns that path.
- *
- * Each `tell` is bounded by `with timeout of`. A player that is running but not
- * answering Apple Events — one still launching, or one this machine has not
- * been granted Automation access to — otherwise leaves `osascript` waiting on
- * the default 60-second event timeout. The poll above it would give up long
- * before that, but the process would stay behind, once per poll.
+ * An app that is still starting, or that MacroTouch may not control, never answers. AppleScript would wait a
+ * minute for it, and with a reading each second those scripts would pile up. Hence the timeout.
  */
 const DARWIN_SCRIPT = [
   'on joined(fields)',
@@ -86,7 +71,7 @@ async function readNowPlaying(_parameters: Parameters, ctx: PluginContext): Prom
       // The host does not create the data folder.
       await mkdir(ctx.dataDir, { recursive: true })
       const artFile = path.join(ctx.dataDir, 'music-artwork')
-      const script = DARWIN_SCRIPT.map((line) => line.replaceAll('{ART}', artFile))
+      const script = DARWIN_SCRIPT.map((line) => line.replaceAll('{ART}', () => artFile.replace(/[\\"]/g, '\\$&')))
       out = await ctx.spawn(
         'osascript',
         script.flatMap((line) => ['-e', line]),
@@ -111,18 +96,15 @@ async function readNowPlaying(_parameters: Parameters, ctx: PluginContext): Prom
 }
 
 async function parse(out: string): Promise<MediaInfo | null> {
-  const line = out.replace(/\r?\n$/, '')
-  if (!line.includes(SEP)) return null
-  const [state = '', title = '', artist = '', album = '', art = ''] = line.split(SEP).map((field) => field.trim())
+  const [state, title, artist, album, art] = out.split(SEP).map((field) => field.trim())
+  // Radio stations and some web pages name no track.
   if (!title) return null
-  const artwork = await artworkUrl(art)
-  return {
-    title,
-    ...(artist ? { artist } : {}),
-    ...(album ? { album } : {}),
-    ...(artwork ? { artwork } : {}),
-    playing: state.toLowerCase() === 'playing',
-  }
+  const track: MediaInfo = { title, playing: /^playing$/i.test(state!) }
+  if (artist) track.artist = artist
+  if (album) track.album = album
+  const artwork = art && (await artworkUrl(art))
+  if (artwork) track.artwork = artwork
+  return track
 }
 
 /** The last local art inlined, so a poll does not re-read and re-encode it each second. */

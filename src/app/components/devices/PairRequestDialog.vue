@@ -1,6 +1,6 @@
 <template>
-  <div v-if="prompt" class="overlay" role="dialog" aria-modal="true" aria-label="Pairing request">
-    <div class="dialog">
+  <div v-if="prompt" class="overlay" @keydown="onKeydown">
+    <div ref="dialog" class="dialog" role="dialog" aria-modal="true" aria-label="Pairing request" tabindex="-1">
       <template v-if="challenge === undefined">
         <h2 class="dialog-title">Pair request</h2>
         <p v-if="prompt.role === 'editor'" class="danger-note" role="alert">
@@ -36,6 +36,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDevicesStore } from '~/stores/devices'
+import { useDialogFocus } from '~/composables/useDialogFocus'
 
 /** A device asking to pair: confirm or reject it, then show the number it must tap. */
 const devices = useDevicesStore()
@@ -48,6 +49,8 @@ onBeforeUnmount(() => clock && clearInterval(clock))
 
 /** The request being decided, or confirmed and waiting on its number. */
 const prompt = computed(() => prompts.value[0])
+const dialog = ref<HTMLElement | null>(null)
+const onKeydown = useDialogFocus(dialog, () => !!prompt.value)
 const challenge = computed(() => (prompt.value ? challenges.value[prompt.value.requestId] : undefined))
 
 const ageSeconds = computed(() => {
@@ -76,6 +79,7 @@ const ageSeconds = computed(() => {
   border: var(--border-width) solid var(--color-border);
   color: var(--color-ink);
   text-align: center;
+  outline: none;
 }
 
 .dialog-title {
@@ -89,7 +93,7 @@ const ageSeconds = computed(() => {
   padding: var(--space-3);
   border: 2px solid var(--color-danger);
   border-radius: var(--radius-md);
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-weight: 600;
   text-align: left;
 }

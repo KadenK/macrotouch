@@ -86,9 +86,14 @@ export const FACE_SLOT = 'face'
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** What HTML allows in a custom element's tag after its first letter. */
+const ELEMENT_CHARS =
+  '-.0-9_a-z\\u{B7}\\u{C0}-\\u{D6}\\u{D8}-\\u{F6}\\u{F8}-\\u{37D}\\u{37F}-\\u{1FFF}\\u{200C}-\\u{200D}\\u{203F}-\\u{2040}' +
+  '\\u{2070}-\\u{218F}\\u{2C00}-\\u{2FEF}\\u{3001}-\\u{D7FF}\\u{F900}-\\u{FDCF}\\u{FDF0}-\\u{FFFD}\\u{10000}-\\u{EFFFF}'
+const ELEMENT_NAME = new RegExp(`^[a-z][${ELEMENT_CHARS}]*-[${ELEMENT_CHARS}]*$`, 'u')
+
 /** A custom element's tag, as a plugin names it. */
-const isElementName = (value: unknown): value is string =>
-  typeof value === 'string' && /^[a-z][a-z0-9._]*-[a-z0-9._-]*$/.test(value)
+export const isElementName = (value: unknown): value is string => typeof value === 'string' && ELEMENT_NAME.test(value)
 
 /** Checks an action setting's shape (it comes from plugin code). */
 export function isActionSetting(value: unknown): value is ActionSetting {

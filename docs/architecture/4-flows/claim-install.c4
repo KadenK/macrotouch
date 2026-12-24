@@ -19,18 +19,19 @@ views "4. Flows" {
 
     alt {
       when 'code is correct' {
-        macrotouch.master.pairing -> macrotouch.master.pairing 'burn the code, delete bootstrap.json, close claiming'
+        macrotouch.master.pairing -> macrotouch.master.pairing 'make a one-time ticket'
         macrotouch.master.gateway -> macrotouch.editor.ws 'claimed: ticket'
         macrotouch.editor.start -> macrotouch.master.http 'POST /api/pair/complete: ticket'
         macrotouch.master.http -> macrotouch.master.pairing 'complete(ticket)'
+        macrotouch.master.pairing -> macrotouch.master.pairing 'burn the code, delete bootstrap.json, close claiming'
         macrotouch.master.pairing -> macrotouch.master.devices 'create(editor)'
         macrotouch.master.devices -> macrotouch.master.deviceFile 'save()'
         macrotouch.editor.start <- macrotouch.master.http 'Set-Cookie: credential'
       }
       else 'code is wrong' {
         macrotouch.master.gateway -> macrotouch.editor.ws 'error: bad-code'
-        opt 'fifth wrong attempt' {
-          macrotouch.master.pairing -> macrotouch.master.pairing 'mint a new setup code, print it, rewrite bootstrap.json'
+        opt 'fifth wrong attempt, and each one after' {
+          macrotouch.master.gateway -> macrotouch.editor.ws 'error: too-many-tries (this device waits 30 s, doubling up to 15 min)'
         }
       }
     }

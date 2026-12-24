@@ -1,17 +1,17 @@
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { CodeCheck, PluginAction, PluginContext, PluginModule } from '../../packages/plugin-sdk'
+import type { CodeCheck, PluginAction, PluginContext, PluginModule } from '../../packages/plugin-sdk/index'
 import { builtinPlugins } from '../../packages/plugins'
 import { getPlatform } from '../../packages/shared/platform'
 import {
   AVAILABLE,
   pluginActionId,
-  isSafePluginPath,
   supportsPlatform,
   type Availability,
   type CheckRef,
+  type PluginActionManifest,
   type PluginManifest,
 } from '../../packages/shared/types/plugin'
 import { redactSecrets } from './redact'
@@ -22,7 +22,7 @@ import type { PluginTestResult, PluginSyncEntry } from '../../packages/shared/pr
 import { evaluateCheck } from './checks'
 import { resolveDataRoot } from './data-root'
 import { createContext } from './plugin-context'
-import { readManifest } from './plugin-manifest'
+import { readManifest, serverEntry } from '../../packages/shared/plugin-package'
 import { PluginCache, validId } from './plugin-cache'
 import { toCatalog } from './catalog'
 
@@ -46,6 +46,10 @@ export type HostedPlugin = {
   runs?: Set<Promise<unknown>>
 }
 
+/** How long a plugin may take to start, and to stop or take new settings, before the others stop waiting for it. */
+const ACTIVATE_TIMEOUT_MS = 30_000
+const TEARDOWN_TIMEOUT_MS = 10_000
+
 export class PluginHost {
   private plugins: HostedPlugin[] = []
   private listeners = new Set<() => void>()
@@ -54,6 +58,9 @@ export class PluginHost {
   private refreshing = false
   private cache: PluginCache
   private pendingReloads = new Set<string>()
+  /** Plugins copied into <data dir>/plugins. They are this computer's own, so the master's list says nothing about them. */
+  private copied = new Set<string>()
+  private rechecking: Promise<void> = Promise.resolve()
   private reloadListeners = new Set<(id: string, before: boolean) => void>()
   constructor(private readonly dataRoot = resolveDataRoot()) {
     this.cache = new PluginCache(dataRoot)
@@ -66,49 +73,38 @@ export class PluginHost {
     await this.recheck()
     this.timer = setInterval(() => void this.refreshReadiness(), 30000)
   }
-  /** Load packages copied directly to <data dir>/plugins. */
+  /**
+   * Load packages copied directly to <data dir>/plugins. Only their server code runs: the master doesn't know
+   * them, so it can't serve their UI or keep settings for them.
+   */
   private async loadExternal(): Promise<void> {
     const root = path.join(this.dataRoot, 'plugins')
-    let entries
+    const entries = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') console.warn(`[plugins] Cannot read ${root}:`, errorText(error))
+      return []
+    })
+    // Links are left out: they aren't directories here.
+    for (const entry of entries)
+      if (entry.isDirectory() && !entry.name.startsWith('.')) await this.loadCopied(root, entry.name)
+  }
+  private async loadCopied(root: string, folder: string): Promise<void> {
+    const directory = path.join(root, folder)
+    let id = folder
+    this.copied.add(id)
     try {
-      entries = await readdir(root, { withFileTypes: true })
+      const pkg: unknown = JSON.parse(await readFile(path.join(directory, 'package.json'), 'utf8'))
+      // Noted before the manifest is read, so a typo in it doesn't cost the plugin its secrets.
+      const stated = (pkg as { macrotouch?: { id?: unknown } } | null)?.macrotouch?.id
+      if (typeof stated === 'string') this.copied.add((id = stated))
+      const manifest = readManifest(pkg)
+      if (!validId(manifest.id)) throw new Error('Plugin id is reserved or invalid for a user plugin')
+      const server = serverEntry(manifest, (file) => existsSync(path.join(directory, file)))
+      if (!server) throw new Error('A plugin with only a UI has to be installed from Settings → Plugins')
+      const start = async () => (await import(pathToFileURL(path.join(directory, server)).href)).default
+      await this.add(pkg, start, folder, false, undefined)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        console.warn(`[plugins] Cannot read ${root}:`, errorText(error))
-      return
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-      const directory = path.join(root, entry.name)
-      try {
-        const info = await lstat(directory)
-        if (info.isSymbolicLink()) throw new Error('Plugin directory is a symbolic link')
-        const pkg = JSON.parse(await readFile(path.join(directory, 'package.json'), 'utf8')) as unknown
-        const manifest = readManifest(pkg)
-        if (!validId(manifest.id)) throw new Error('Plugin id is reserved or invalid for a user plugin')
-        const server = manifest.server ?? 'server.mjs'
-        if (!isSafePluginPath(server)) throw new Error('Invalid plugin server path')
-        const entryPath = path.resolve(directory, server)
-        if (!entryPath.startsWith(`${path.resolve(directory)}${path.sep}`) || !existsSync(entryPath))
-          throw new Error('Missing plugin server entry')
-        await this.add(
-          pkg,
-          async (m) => (await import(pathToFileURL(path.resolve(directory, m.server ?? 'server.mjs')).href)).default,
-          entry.name,
-          false,
-          undefined,
-        )
-      } catch (error) {
-        console.warn(`[plugins] Failed to load ${directory}:`, errorText(error))
-        try {
-          const pkg = JSON.parse(await readFile(path.join(directory, 'package.json'), 'utf8')) as {
-            macrotouch?: { id?: unknown }
-          }
-          await this.addError(typeof pkg.macrotouch?.id === 'string' ? pkg.macrotouch.id : entry.name, errorText(error))
-        } catch {
-          await this.addError(entry.name, errorText(error))
-        }
-      }
+      console.warn(`[plugins] Failed to load ${directory}:`, errorText(error))
+      await this.addError(id, errorText(error))
     }
   }
   private async loadCached(id: string, sha256: string): Promise<void> {
@@ -116,16 +112,15 @@ export class PluginHost {
     try {
       const pkg: unknown = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'))
       const manifest = readManifest(pkg)
-      if (manifest.id !== id || !isSafePluginPath(manifest.server ?? 'server.mjs'))
-        throw new Error('Invalid cached manifest')
+      if (manifest.id !== id) throw new Error('Invalid cached manifest')
+      const server = serverEntry(manifest, (file) => existsSync(path.join(dir, file)))
       await this.add(
         pkg,
-        async (m) => {
-          const entry = path.resolve(dir, m.server ?? 'server.mjs')
-          // A UI-only plugin has faces but no server code, so no actions.
-          if (m.ui && !m.server && !existsSync(entry)) return { actions: [] }
-          return (await import(`${pathToFileURL(entry).href}?v=${sha256}`)).default
-        },
+        // A UI-only plugin has faces but no server code, so no actions.
+        async () =>
+          server
+            ? (await import(`${pathToFileURL(path.join(dir, server)).href}?v=${sha256}`)).default
+            : { actions: [] },
         id,
         false,
         sha256,
@@ -150,20 +145,51 @@ export class PluginHost {
     this.plugins = this.plugins.filter((p) => p !== plugin)
     try {
       await this.waitRuns(plugin)
-      await plugin.dispose?.()
+      await this.teardown(plugin)
     } catch {
       console.warn(`Plugin dispose failed: ${id}`)
     }
   }
+  private async teardown(plugin: HostedPlugin): Promise<void> {
+    const { dispose } = plugin
+    plugin.dispose = undefined
+    if (dispose) await withTimeout(dispose, TEARDOWN_TIMEOUT_MS, 'Stopping the plugin took too long')
+  }
+  /** Runs `activate`. One that finishes after its time is up, or after the plugin was removed, is stopped again. */
+  private async activate(plugin: HostedPlugin): Promise<void> {
+    const work = Promise.resolve(plugin.module!.activate!(plugin.ctx))
+    const stop = async () => {
+      try {
+        await (await work)?.dispose?.()
+      } catch {
+        console.warn(`Plugin dispose failed: ${plugin.manifest.id}`)
+      }
+    }
+    const seconds = ACTIVATE_TIMEOUT_MS / 1000
+    const activation = await withTimeout(
+      () => work,
+      ACTIVATE_TIMEOUT_MS,
+      `The plugin did not start within ${seconds} seconds`,
+      () => void stop(),
+    )
+    if (!this.plugins.includes(plugin)) return stop()
+    plugin.dispose = activation?.dispose?.bind(activation) ?? (() => {})
+  }
   private async settingsChanged(plugin: HostedPlugin): Promise<void> {
     try {
-      if (plugin.module?.onSettingsChanged) await plugin.module.onSettingsChanged(plugin.ctx)
+      const { module } = plugin
+      if (module?.onSettingsChanged)
+        await withTimeout(
+          () => module.onSettingsChanged!(plugin.ctx),
+          TEARDOWN_TIMEOUT_MS,
+          'Taking the new settings took too long',
+        )
       else {
         this.reloadEvent(plugin.manifest.id, true)
-        await this.waitRuns(plugin)
-        await plugin.dispose?.()
-        plugin.dispose = undefined
+        // Whatever stopping it does, it starts again after this, and what watches it has to know.
         this.pendingReloads.add(plugin.manifest.id)
+        await this.waitRuns(plugin)
+        await this.teardown(plugin)
       }
     } catch {
       console.warn(`Plugin settings update failed: ${plugin.manifest.id}`)
@@ -174,12 +200,12 @@ export class PluginHost {
     const wanted = new Set(entries.filter((e) => validId(e.id)).map((e) => e.id))
     for (const id of await this.cache.ids())
       if (!wanted.has(id)) {
-        await this.removePlugin(id)
+        if (this.plugins.some((p) => p.manifest.id === id && p.sha256)) await this.removePlugin(id)
         await this.cache.remove(id)
         this.pendingReloads.add(id)
       }
     // Uninstalled (neither running nor disabled): its secrets and data go too.
-    const installed = new Set([...wanted, ...disabled])
+    const installed = new Set([...wanted, ...disabled, ...this.copied])
     for (const id of await this.cache.storedIds()) if (!installed.has(id)) await this.cache.purge(id)
     const cached = await this.cache.entries()
     for (const entry of entries) {
@@ -192,13 +218,16 @@ export class PluginHost {
         try {
           // Validate and stage before discarding the currently running activation.
           await this.cache.install(entry.id, entry.sha256, entry.files)
-        } catch {
-          console.warn(`Rejected plugin package: ${entry.id}`)
+        } catch (error) {
+          console.warn(`Rejected plugin package: ${entry.id}:`, errorText(error))
           continue
         }
       }
       const previous = this.plugins.find((p) => p.manifest.id === entry.id && !p.builtin)
-      if (!previous || previous.sha256 !== entry.sha256) {
+      const replaced = !previous || previous.sha256 !== entry.sha256
+      if (replaced) {
+        if (previous && !previous.sha256)
+          console.warn(`[plugins] ${entry.id} is installed from Settings too, which replaces the copied one`)
         await this.removePlugin(entry.id)
         if (previous?.sha256) await this.cache.remove(entry.id, previous.sha256)
         await this.loadCached(entry.id, entry.sha256)
@@ -208,17 +237,20 @@ export class PluginHost {
       if (plugin && entry.settings && JSON.stringify(plugin.ctx.settings) !== JSON.stringify(entry.settings)) {
         Object.keys(plugin.ctx.settings).forEach((key) => Reflect.deleteProperty(plugin.ctx.settings, key))
         Object.assign(plugin.ctx.settings, entry.settings)
-        await this.settingsChanged(plugin)
+        // A plugin just loaded hasn't started yet, and starts with these.
+        if (!replaced) await this.settingsChanged(plugin)
       }
     }
     await this.recheck(false)
     this.finishReloads()
     if (before !== JSON.stringify([toCatalog(this), await this.installed()])) this.emit()
   }
-  async updateSecrets(id: string, values: Record<string, string | null>): Promise<void> {
+  /** `onSaved` is called once they are on disk, before the plugin takes them, which can be slow. */
+  async updateSecrets(id: string, values: Record<string, string | null>, onSaved?: () => void): Promise<void> {
     const plugin = this.plugins.find((p) => p.manifest.id === id)
     const before = JSON.stringify(toCatalog(this))
     const secrets = await this.cache.writeSecrets(id, values)
+    onSaved?.()
     if (plugin && JSON.stringify(plugin.ctx.secrets) !== JSON.stringify(secrets)) {
       Object.keys(plugin.ctx.secrets).forEach((key) => Reflect.deleteProperty(plugin.ctx.secrets, key))
       Object.assign(plugin.ctx.secrets, secrets)
@@ -315,8 +347,12 @@ export class PluginHost {
       plugin.module = await loader(manifest)
       if (!plugin.module || !Array.isArray(plugin.module.actions))
         throw new Error('Plugin must export an actions array')
+      const ids = plugin.module.actions.map((action) => action?.id)
+      if (!ids.every((id) => typeof id === 'string' && id)) throw new Error('Every action needs an id')
+      const repeated = ids.find((id, i) => ids.indexOf(id) !== i)
+      if (repeated) throw new Error(`Two actions have the id ${repeated}`)
       plugin.actions = plugin.module.actions.map((action) => ({
-        action: withValidParts({ ...action, ...manifest.actions?.[action.id] }, manifest.id),
+        action: withValidParts({ ...action, ...manifestParts(manifest.actions?.[action.id]) }, manifest.id),
         plugin,
         ctx: plugin.ctx,
         availability: AVAILABLE,
@@ -377,25 +413,31 @@ export class PluginHost {
       message: `Not available on ${names[getPlatform()] ?? getPlatform()}`,
     }
   }
-  async recheck(notify = true): Promise<void> {
+  /** One at a time: two at once would both start a plugin that isn't running yet. */
+  recheck(notify = true): Promise<void> {
+    const next = this.rechecking.then(() => this.recheckAll(notify))
+    this.rechecking = next.catch(() => {})
+    return next
+  }
+  private async recheckAll(notify: boolean): Promise<void> {
     const before = JSON.stringify(this.snapshot())
     for (const plugin of this.plugins) {
-      if (plugin.loadError) {
-        plugin.availability = {
-          status: 'plugin-error',
-          message: plugin.loadError,
-        }
-        continue
-      }
+      // The list was replaced while this waited, and this one was removed from it.
+      if (!this.plugins.includes(plugin)) continue
       let availability = supportsPlatform(plugin.manifest.platforms, plugin.ctx.platform)
         ? await this.checks(plugin, plugin.manifest.requires, 'missing-dependency')
         : this.unsupported()
+      // A missing dependency explains a failed import better than the import's own error.
+      if (plugin.loadError) {
+        plugin.availability =
+          availability.status === 'available' ? { status: 'plugin-error', message: plugin.loadError } : availability
+        continue
+      }
       if (availability.status === 'available') availability = await this.codeCheck(plugin.module?.check, plugin.ctx)
       if (availability.status === 'available' && !plugin.dispose && plugin.module?.activate) {
         try {
           await mkdir(plugin.ctx.dataDir, { recursive: true })
-          const activation = await plugin.module.activate(plugin.ctx)
-          plugin.dispose = activation?.dispose?.bind(activation) ?? (() => {})
+          await this.activate(plugin)
         } catch (error) {
           availability = {
             status: 'plugin-error',
@@ -407,6 +449,8 @@ export class PluginHost {
       for (const item of plugin.actions) {
         const action = item.action
         let result = availability
+        if (result.status === 'available' && !action.execute && !action.impl)
+          result = { status: 'plugin-error', message: 'The action has no execute or impl to run' }
         if (
           result.status === 'available' &&
           (!supportsPlatform(action.platforms, plugin.ctx.platform) ||
@@ -500,11 +544,19 @@ export class PluginHost {
     if (this.stale) clearTimeout(this.stale)
     for (const plugin of this.plugins)
       try {
-        await plugin.dispose?.()
+        await this.teardown(plugin)
       } catch (error) {
         console.warn('Plugin dispose failed:', redactSecrets(errorText(error), plugin.ctx.secrets))
       }
   }
+}
+
+/** What the manifest says about an action, which goes before the code. Nothing else in it reaches the action. */
+function manifestParts(parts: PluginActionManifest = {}): PluginActionManifest {
+  const { group, description, icon, face, platforms, requires, ready } = parts
+  return Object.fromEntries(
+    Object.entries({ group, description, icon, face, platforms, requires, ready }).filter(([, v]) => v !== undefined),
+  )
 }
 
 /** The action without the states, settings and layout this version can't use, each reported in the log. */
@@ -516,7 +568,11 @@ function withValidParts<T extends PluginAction>(action: T, pluginId: string): T 
   if (layout !== action.layout) ignore('an invalid layout')
   return {
     ...action,
-    states: keep(action.states, (state) => isStateKind(state.kind), 'a state with an invalid kind'),
+    states: keep(
+      keep(action.states, (state) => isStateKind(state.kind), 'a state with an invalid kind'),
+      (state) => !!(state.get ?? state.subscribe),
+      'a state with neither get nor subscribe',
+    ),
     settings: keep(action.settings, isActionSetting, 'an invalid setting'),
     layout,
   }

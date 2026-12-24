@@ -71,6 +71,8 @@ export interface ClientInfo {
   /** What kind of client it is, e.g. `web`. */
   type: string
   version?: string
+  /** Whether it runs on a phone or tablet. */
+  mobile?: boolean
   powerBehaviors?: PowerBehaviorInfo[]
 }
 
@@ -110,6 +112,7 @@ export function isClientInfo(value: unknown): value is ClientInfo {
     isObject(value) &&
     isText(value.type, 100) &&
     (value.version === undefined || isText(value.version, 100)) &&
+    (value.mobile === undefined || typeof value.mobile === 'boolean') &&
     (value.powerBehaviors === undefined ||
       (Array.isArray(value.powerBehaviors) &&
         value.powerBehaviors.length <= 100 &&

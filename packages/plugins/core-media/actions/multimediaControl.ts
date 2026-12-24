@@ -4,9 +4,33 @@ import {
   type ActionStateValue,
   type Parameters,
   type PluginContext,
-} from '../../../plugin-sdk'
+  type PluginOS,
+} from '../../../plugin-sdk/index'
 
 const options = ['PlayPause', 'NextTrack', 'PreviousTrack', 'VolumeUp', 'VolumeDown', 'Mute', 'Volume']
+
+/** An AppleScript as a shell command. No line may have a single quote in it. */
+function osascript(...lines: string[]): string {
+  return ['osascript', ...lines.map((line) => `-e '${line}'`)].join(' ')
+}
+
+/** Asks the player that is open, Music before Spotify. */
+function askMacPlayer(what: string, otherwise: string): string {
+  return osascript(
+    'if application "Music" is running then',
+    `tell application "Music" ${what}`,
+    'else if application "Spotify" is running then',
+    `tell application "Spotify" ${what}`,
+    'else',
+    otherwise,
+    'end if',
+  )
+}
+
+/** Tells the open player to do something, or presses a media key when there is none. */
+function tellMacPlayer(what: string, keyCode: number): string {
+  return askMacPlayer(what, `tell application "System Events" to key code ${keyCode}`)
+}
 
 /** Run each command in turn until one succeeds. Resolves with its stdout, or `null` if all failed. */
 async function firstOutput(commands: string[], ctx: PluginContext): Promise<string | null> {
@@ -32,7 +56,7 @@ async function readMuted(_parameters: Parameters, ctx: PluginContext): Promise<A
     return pactl === null ? null : /yes/i.test(pactl)
   }
   if (platform === 'darwin') {
-    const out = await firstOutput(["osascript -e 'output muted of (get volume settings)'"], ctx)
+    const out = await firstOutput([osascript('output muted of (get volume settings)')], ctx)
     return out === null ? null : out.trim() === 'true'
   }
   return null
@@ -52,7 +76,7 @@ async function readVolume(_parameters: Parameters, ctx: PluginContext): Promise<
     return pa ? Math.min(1, Number(pa[1]) / 100) : null
   }
   if (platform === 'darwin') {
-    const out = await firstOutput(["osascript -e 'output volume of (get volume settings)'"], ctx)
+    const out = await firstOutput([osascript('output volume of (get volume settings)')], ctx)
     const percent = Number(out?.trim())
     return out === null || Number.isNaN(percent) ? null : percent / 100
   }
@@ -78,15 +102,102 @@ async function readPlaying(_parameters: Parameters, ctx: PluginContext): Promise
   }
   if (platform === 'darwin') {
     // The same players PlayPause controls, in the same order.
-    const out = await firstOutput(
-      [
-        "osascript -e 'if application \"Music\" is running then' -e 'tell application \"Music\" to return (player state as string)' -e 'else if application \"Spotify\" is running then' -e 'tell application \"Spotify\" to return (player state as string)' -e 'else' -e 'return \"stopped\"' -e 'end if'",
-      ],
-      ctx,
-    )
+    const out = await firstOutput([askMacPlayer('to return (player state as string)', 'return "stopped"')], ctx)
     return out === null ? null : out.trim() === 'playing'
   }
   return null
+}
+
+type Control = 'playpause' | 'nexttrack' | 'previoustrack' | 'volumeup' | 'volumedown' | 'mute'
+
+/** The numbers Windows has for the media keys. */
+const WINDOWS_KEYS: Record<Control, number> = {
+  mute: 0xad,
+  volumedown: 0xae,
+  volumeup: 0xaf,
+  nexttrack: 0xb0,
+  previoustrack: 0xb1,
+  playpause: 0xb3,
+}
+
+/** PipeWire's own tool, then those for PulseAudio and ALSA. Each has its own way to write a volume. */
+const linuxVolume = (wpctl: string, pactl: string, amixer: string) => [
+  `/usr/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ ${wpctl}`,
+  `/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ ${pactl}`,
+  `/usr/bin/amixer -D pulse sset Master ${amixer}`,
+  `/usr/bin/amixer sset Master ${amixer}`,
+]
+
+/** Commands to try in turn, until one works. */
+const LINUX_COMMANDS: Record<Control, string[]> = {
+  playpause: ['/usr/bin/playerctl play-pause'],
+  nexttrack: ['/usr/bin/playerctl next'],
+  previoustrack: ['/usr/bin/playerctl previous'],
+  volumeup: linuxVolume('5%+', '+5%', '5%+'),
+  volumedown: linuxVolume('5%-', '-5%', '5%-'),
+  mute: [
+    '/usr/bin/wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle',
+    '/usr/bin/pactl set-sink-mute @DEFAULT_SINK@ toggle',
+    '/usr/bin/amixer -D pulse sset Master toggle',
+    '/usr/bin/amixer sset Master toggle',
+  ],
+}
+
+const MAC_COMMANDS: Record<Control, string> = {
+  playpause: tellMacPlayer('to playpause', 100),
+  nexttrack: tellMacPlayer('to next track', 101),
+  previoustrack: tellMacPlayer('to previous track', 98),
+  volumeup: osascript(
+    'set newVolume to output volume of (get volume settings) + 5',
+    'if newVolume > 100 then set newVolume to 100',
+    'set volume output volume newVolume',
+  ),
+  volumedown: osascript(
+    'set newVolume to output volume of (get volume settings) - 5',
+    'if newVolume < 0 then set newVolume to 0',
+    'set volume output volume newVolume',
+  ),
+  mute: osascript('set volume output muted (not (output muted of (get volume settings)))'),
+}
+
+async function runFirst(commands: string[], ctx: PluginContext, control: string): Promise<void> {
+  if ((await firstOutput(commands, ctx)) === null) throw new Error(`No media command succeeded for ${control}`)
+}
+
+/** Windows: presses media keys, each as often as asked. */
+async function pressWindowsKeys(ctx: PluginContext, ...presses: [key: Control, times: number][]): Promise<void> {
+  const loops = presses.map(
+    ([key, times]) => `for ($i = 0; $i -lt ${times}; $i++) { $shell.SendKeys([char]${WINDOWS_KEYS[key]}) }`,
+  )
+  const script = ['$shell = New-Object -ComObject WScript.Shell', ...loops].join('; ')
+  await ctx.spawn('powershell', ['-NoProfile', '-Command', script])
+}
+
+/** Sets the volume to `value`, from 0 to 1 (a slider's position). */
+async function setVolume(value: unknown, ctx: PluginContext, platform: PluginOS): Promise<void> {
+  if (typeof value !== 'number' || Number.isNaN(value)) throw new Error('Volume needs a value from 0 to 1')
+  const level = Math.min(1, Math.max(0, value))
+  const percent = Math.round(level * 100)
+  if (platform === 'linux') {
+    await runFirst(linuxVolume(level.toFixed(2), `${percent}%`, `${percent}%`), ctx, 'Volume')
+  } else if (platform === 'darwin') {
+    await runFirst([osascript(`set volume output volume ${percent}`)], ctx, 'Volume')
+  } else {
+    // Windows can't be told a volume without extra tools, so go to silence and back up. Each press is 2%.
+    await pressWindowsKeys(ctx, ['volumedown', 50], ['volumeup', Math.round(percent / 2)])
+  }
+}
+
+const isControl = (name: string): name is Control => Object.hasOwn(WINDOWS_KEYS, name)
+
+const run = (platform: PluginOS) => async (parameters: Parameters, ctx: PluginContext) => {
+  const chosen = parameters?.control
+  if (!chosen || typeof chosen !== 'string') throw new Error('Missing or invalid control parameter')
+  const control = chosen.toLowerCase()
+  if (control === 'volume') return setVolume(parameters?.value, ctx, platform)
+  if (!isControl(control)) throw new Error(`Unsupported media control: ${chosen}`)
+  if (platform === 'win32') return pressWindowsKeys(ctx, [control, 1])
+  await runFirst(platform === 'linux' ? LINUX_COMMANDS[control] : [MAC_COMMANDS[control]], ctx, chosen)
 }
 
 const action = defineAction({
@@ -126,186 +237,10 @@ const action = defineAction({
     },
   ],
   impl: {
-    linux: (parameters, ctx) => execute(parameters, ctx, 'linux'),
-    darwin: (parameters, ctx) => execute(parameters, ctx, 'darwin'),
-    win32: (parameters, ctx) => execute(parameters, ctx, 'win32'),
+    linux: run('linux'),
+    darwin: run('darwin'),
+    win32: run('win32'),
   },
 })
-
-/** Windows virtual media keys. */
-const windowsMediaKeys: Record<string, number> = {
-  playpause: 0xb3,
-  nexttrack: 0xb0,
-  previoustrack: 0xb1,
-  volumeup: 0xaf,
-  volumedown: 0xae,
-  mute: 0xad,
-}
-
-/** Set the output volume to `value`, from 0 to 1 (a slider's position). */
-async function setVolume(value: unknown, ctx: PluginContext, platform: 'linux' | 'darwin' | 'win32'): Promise<void> {
-  if (typeof value !== 'number' || Number.isNaN(value)) throw new Error('Volume needs a value from 0 to 1')
-  const level = Math.min(1, Math.max(0, value))
-  const percent = Math.round(level * 100)
-
-  if (platform === 'win32') {
-    // No way to set an absolute level without extra tools, so go to silence and
-    // step back up: each volume key moves 2%.
-    const key = (code: number, times: number) => `1..${times} | ForEach-Object { $s.SendKeys([char]${code}) }`
-    await ctx.spawn('powershell', [
-      '-NoProfile',
-      '-Command',
-      `$s = New-Object -ComObject WScript.Shell; ${key(windowsMediaKeys.volumedown!, 50)}; ${key(windowsMediaKeys.volumeup!, Math.round(percent / 2))}`,
-    ])
-    return
-  }
-
-  const commands =
-    platform === 'darwin'
-      ? [`osascript -e 'set volume output volume ${percent}'`]
-      : [
-          `/usr/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ ${level.toFixed(2)}`,
-          `/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ ${percent}%`,
-          `/usr/bin/amixer -D pulse sset Master ${percent}%`,
-          `/usr/bin/amixer sset Master ${percent}%`,
-        ]
-  for (const command of commands) {
-    try {
-      await ctx.exec(command)
-      return
-    } catch {
-      // Try the next command.
-    }
-  }
-  throw new Error('No media command succeeded for Volume')
-}
-
-async function execute(
-  parameters: Parameters,
-  ctx: PluginContext,
-  platform: 'linux' | 'darwin' | 'win32',
-): Promise<void> {
-  const control = parameters?.control
-  if (!control || typeof control !== 'string') {
-    throw new Error('Missing or invalid control parameter')
-  }
-
-  let command: string
-
-  const toLower = control.toLowerCase()
-
-  if (toLower === 'volume') return setVolume(parameters?.value, ctx, platform)
-
-  if (platform === 'darwin') {
-    switch (toLower) {
-      case 'playpause':
-        command =
-          "osascript -e 'if application \"Music\" is running then' -e 'tell application \"Music\" to playpause' -e 'else if application \"Spotify\" is running then' -e 'tell application \"Spotify\" to playpause' -e 'else' -e 'tell application \"System Events\" to key code 100' -e 'end if'"
-        break
-      case 'nexttrack':
-        command =
-          "osascript -e 'if application \"Music\" is running then' -e 'tell application \"Music\" to next track' -e 'else if application \"Spotify\" is running then' -e 'tell application \"Spotify\" to next track' -e 'else' -e 'tell application \"System Events\" to key code 101' -e 'end if'"
-        break
-      case 'previoustrack':
-        command =
-          "osascript -e 'if application \"Music\" is running then' -e 'tell application \"Music\" to previous track' -e 'else if application \"Spotify\" is running then' -e 'tell application \"Spotify\" to previous track' -e 'else' -e 'tell application \"System Events\" to key code 98' -e 'end if'"
-        break
-      case 'volumeup':
-        command =
-          "osascript -e 'set newVolume to output volume of (get volume settings) + 5' -e 'if newVolume > 100 then set newVolume to 100' -e 'set volume output volume newVolume'"
-        break
-      case 'volumedown':
-        command =
-          "osascript -e 'set newVolume to output volume of (get volume settings) - 5' -e 'if newVolume < 0 then set newVolume to 0' -e 'set volume output volume newVolume'"
-        break
-      case 'mute':
-        command = "osascript -e 'set volume output muted (not (output muted of (get volume settings)))'"
-        break
-      default:
-        throw new Error(`Unsupported media control: ${control}`)
-    }
-  } else if (platform === 'linux') {
-    switch (toLower) {
-      case 'playpause':
-        command = '/usr/bin/playerctl play-pause'
-        break
-      case 'nexttrack':
-        command = '/usr/bin/playerctl next'
-        break
-      case 'previoustrack':
-        command = '/usr/bin/playerctl previous'
-        break
-      case 'volumeup':
-        command = '/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ +5%'
-        break
-      case 'volumedown':
-        command = '/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ -5%'
-        break
-      case 'mute':
-        command = '/usr/bin/pactl set-sink-mute @DEFAULT_SINK@ toggle'
-        break
-      default:
-        throw new Error(`Unsupported media control: ${control}`)
-    }
-  } else if (platform === 'win32') {
-    const key = windowsMediaKeys[toLower]
-    if (key === undefined) throw new Error(`Unsupported media control: ${control}`)
-    await ctx.spawn('powershell', [
-      '-NoProfile',
-      '-Command',
-      `(New-Object -ComObject WScript.Shell).SendKeys([char]${key})`,
-    ])
-    return
-  } else {
-    throw new Error(`Unsupported platform: ${platform}`)
-  }
-
-  if (!command) {
-    throw new Error('No media command to execute')
-  }
-
-  const tryCommands = async (commands: string[]) => {
-    for (const cmd of commands) {
-      try {
-        await ctx.exec(cmd)
-        return true
-      } catch {
-        // Try the next command.
-      }
-    }
-    return false
-  }
-
-  let commandsToTry = [command]
-
-  if (platform === 'linux' && ['volumeup', 'volumedown', 'mute'].includes(toLower)) {
-    // Prefer PipeWire's native controller, then fall back to PulseAudio/ALSA tools.
-    if (toLower === 'volumeup') {
-      commandsToTry = [
-        '/usr/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+',
-        '/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ +5%',
-        '/usr/bin/amixer -D pulse sset Master 5%+',
-        '/usr/bin/amixer sset Master 5%+',
-      ]
-    } else if (toLower === 'volumedown') {
-      commandsToTry = [
-        '/usr/bin/wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-',
-        '/usr/bin/pactl set-sink-volume @DEFAULT_SINK@ -5%',
-        '/usr/bin/amixer -D pulse sset Master 5%-',
-        '/usr/bin/amixer sset Master 5%-',
-      ]
-    } else if (toLower === 'mute') {
-      commandsToTry = [
-        '/usr/bin/wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle',
-        '/usr/bin/pactl set-sink-mute @DEFAULT_SINK@ toggle',
-        '/usr/bin/amixer -D pulse sset Master toggle',
-        '/usr/bin/amixer sset Master toggle',
-      ]
-    }
-  }
-
-  const success = await tryCommands(commandsToTry)
-  if (!success) throw new Error(`No media command succeeded for ${control}`)
-}
 
 export default action

@@ -24,6 +24,13 @@ import NotPaired from '~/components/NotPaired.vue'
   height: 100vh;
 }
 
+/* Without what a phone's address bar covers. */
+@supports (height: 100dvh) {
+  .app-shell {
+    height: 100dvh;
+  }
+}
+
 .sidebar-layout {
   display: flex;
   flex: 1;
@@ -44,5 +51,25 @@ import NotPaired from '~/components/NotPaired.vue'
   flex: 1;
   min-width: 0;
   overflow-y: auto;
+}
+
+/* On a phone the sidebar goes above the page, and everything scrolls together. */
+@media (max-width: 720px) {
+  .sidebar-layout {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .layout-sidebar {
+    width: auto;
+    overflow-y: visible;
+    border-right: none;
+    border-bottom: var(--border-width) solid var(--color-border);
+  }
+
+  .layout-main {
+    flex: none;
+    overflow-y: visible;
+  }
 }
 </style>

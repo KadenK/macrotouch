@@ -2,29 +2,19 @@ import type { ActionStateEntry, ActionStateValue, WatchedAction } from '../types
 import type { ActionStateKind } from '../types/action'
 import type { ProtocolError } from './errors'
 
-/** Correlates a request with the result that answers it. */
+/** Made up by whoever asks, and repeated in the answer. */
 export type RequestId = string
 
-/**
- * Remote or editor to master: the user tapped a macro.
- *
- * Distinct from {@link RunAction}. This names a *macro*, and the master decides
- * which action that is and which node should run it.
- */
+/** Remote or editor to master: someone pressed a macro. What that runs, and where, is for the master to look up. */
 export interface MacroTrigger {
   type: 'macro-trigger'
   requestId: RequestId
   macroId: string
-  /** Set by continuous controls such as a slider. Demo 2. */
+  /** Where a slider was set to. */
   value?: ActionStateValue
 }
 
-/**
- * Master to node: run this action.
- *
- * Distinct from {@link MacroTrigger}. The macro has already been resolved; this
- * names the action and the parameters to run it with.
- */
+/** Master to node: run an action. For a macro that was pressed, or one of its steps. */
 export interface RunAction {
   type: 'run-action'
   requestId: RequestId
@@ -74,10 +64,8 @@ export type StepsResult = { type: 'steps-result'; requestId: RequestId } & (
 )
 
 /**
- * Node to master, then master to the client that asked.
- *
- * Carries its own failures, so "the node is offline" and "the action threw"
- * reach the caller the same way, matched by `requestId`.
+ * How a request went: from the node to the master, and on to the page that asked. When the node can't be reached,
+ * the master answers in its place, so whoever asked always hears back.
  */
 export type ActionResult = {
   type: 'action-result'
@@ -85,33 +73,24 @@ export type ActionResult = {
 } & ({ ok: true; value?: unknown } | { ok: false; error: ProtocolError })
 
 /**
- * Remote or editor to master: this screen is now in view.
- *
- * The master uses it to work out which actions need watching. Sent again after
- * every snapshot, since a reconnect wipes the master's record.
+ * Remote or editor to master: the screen it shows now, so that the master knows which readings it needs. Sent again
+ * on every new connection.
  */
 export interface ViewScreen {
   type: 'view-screen'
-  /** `null` when no screen is in view. */
+  /** `null`: none. */
   screenId: string | null
 }
 
-/**
- * Master to node: report on exactly these actions, and no others.
- *
- * The list replaces whatever the node was watching before. Sent only when the
- * list changes.
- */
+/** Master to node: the actions to report readings of from now on, in place of those in the last such list. */
 export interface WatchActions {
   type: 'watch-actions'
   actions: WatchedAction[]
 }
 
 /**
- * Action server to master, then master to the remotes watching.
- *
- * Only readings that changed, or that were just added to the watched set. The
- * master forwards every reading to every remote.
+ * Readings that are new or have changed: from a node to the master, and on to the remotes, each of which only gets
+ * those on screens it may show.
  */
 export interface ActionStateMessage {
   type: 'action-state'

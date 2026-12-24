@@ -4,13 +4,19 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { PairableRole } from '../../packages/shared/types/device'
 import type { PairOutcome } from '../../packages/shared/protocol'
-import { DeviceStore } from './devices'
+import type { DeviceStore } from './devices'
 
 const REQUEST_TTL = Number(process.env.MACROTOUCH_PAIR_REQUEST_TTL_MS ?? 60000)
 const HEARTBEAT_TTL = Number(process.env.MACROTOUCH_PAIRING_HEARTBEAT_TTL_MS ?? 20000)
 const CAP = Number(process.env.MACROTOUCH_PAIRING_CAP_MS ?? 600000)
 const TICKET_TTL = Number(process.env.MACROTOUCH_TICKET_TTL_MS ?? 60000)
 const ENROLL_TTL = Number(process.env.MACROTOUCH_ENROLL_TTL_MS ?? 900000)
+/** Wrong setup codes a device may enter before it has to wait: this long, then twice as long after each one more. */
+const FREE_TRIES = 5
+const FIRST_WAIT_MS = 30_000
+const MAX_WAIT_MS = 15 * 60_000
+/** A device that has not guessed for this long starts over. */
+const FORGET_TRIES_MS = 60 * 60_000
 const token = (bytes = 24) => randomBytes(bytes).toString('base64url')
 type Socket = object
 type Pending = {
@@ -26,10 +32,11 @@ type Pending = {
 }
 export class PairingService extends EventEmitter {
   private code?: string
-  private attempts = 0
+  /** Wrong codes by the address they came from, so one device's guesses don't keep another out. */
+  private wrongCodes = new Map<string, { count: number; at: number; waitUntil: number }>()
   private bootstrap: string
   private tickets = new Map<string, { role: PairableRole; name: string; expiresAt: number; claim?: string }>()
-  private enrollments = new Map<string, { label?: string; expiresAt: number }>()
+  private enrollments = new Map<string, { label?: string; local: boolean; expiresAt: number }>()
   private heartbeats = new Map<Socket, number>()
   private windowEnd?: number
   private capped = false
@@ -55,7 +62,7 @@ export class PairingService extends EventEmitter {
     const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
     const raw = Array.from({ length: 8 }, () => alphabet[randomInt(alphabet.length)]).join('')
     this.code = `${raw.slice(0, 4)}-${raw.slice(4)}`
-    this.attempts = 0
+    this.wrongCodes.clear()
     fs.writeFileSync(this.bootstrap, JSON.stringify({ setupCode: this.code, createdAt: new Date().toISOString() }), {
       mode: 0o600,
     })
@@ -63,17 +70,30 @@ export class PairingService extends EventEmitter {
     console.log(`\n=== MacroTouch setup code: ${this.code} ===\n`)
     return this.code
   }
-  claim(code: string) {
+  /**
+   * Trades the setup code for a ticket, or says how long to wait after too many wrong ones. `from` is the address
+   * of another device; this computer itself, which can read the code from its file, never waits.
+   */
+  claim(code: string, from?: string): { ticket: string } | { waitMs: number } | undefined {
     if (!this.code) return undefined
+    const now = Date.now()
+    const waitMs = ((from && this.wrongCodes.get(from)?.waitUntil) || 0) - now
+    if (waitMs > 0) return { waitMs }
     const digest = (value: string) => createHash('sha256').update(value.replaceAll('-', '').toUpperCase()).digest()
     if (!timingSafeEqual(digest(code), digest(this.code))) {
-      if (++this.attempts >= 5) this.reopenClaim()
-      return undefined
+      return from ? this.wrongCode(from, now) : undefined
     }
     // The code is burned only when its ticket is completed: if the cookie never
     // lands (a failed or abandoned POST), the same code still works.
-    this.attempts = 0
-    return this.ticket('editor', 'Editor', this.code)
+    if (from) this.wrongCodes.delete(from)
+    return { ticket: this.ticket('editor', 'Editor', this.code) }
+  }
+  private wrongCode(from: string, now: number) {
+    for (const [address, { at }] of this.wrongCodes) if (now - at > FORGET_TRIES_MS) this.wrongCodes.delete(address)
+    const count = (this.wrongCodes.get(from)?.count ?? 0) + 1
+    const waitMs = count < FREE_TRIES ? 0 : Math.min(FIRST_WAIT_MS * 2 ** (count - FREE_TRIES), MAX_WAIT_MS)
+    this.wrongCodes.set(from, { count, at: now, waitUntil: now + waitMs })
+    return waitMs ? { waitMs } : undefined
   }
   /** Unused tickets and tokens would otherwise pile up until restart. */
   private prune() {
@@ -100,19 +120,24 @@ export class PairingService extends EventEmitter {
     }
     return this.devices.create(entry.role, entry.name)
   }
-  mintEnrollmentToken(label?: string) {
+  /** `local` is for the action server the master starts itself. */
+  mintEnrollmentToken(label?: string, local = false) {
     this.prune()
     const value = token()
     const expiresAt = Date.now() + ENROLL_TTL
-    this.enrollments.set(value, { label, expiresAt })
+    this.enrollments.set(value, { label, local, expiresAt })
     return { token: value, expiresAt }
   }
   enroll(value: string, nodeId: string, label: string) {
     const entry = this.enrollments.get(value)
+    if (!entry || entry.expiresAt <= Date.now()) return undefined
+    const existing = this.devices.list().find((device) => device.nodeId === nodeId)
+    // Macros name their computer by this id, so a second one with it would run them instead. The token stays good.
+    if (existing && !entry.local) return { taken: existing.name }
     this.enrollments.delete(value)
-    return entry && entry.expiresAt > Date.now()
-      ? this.devices.create('action-server', entry.label || label, { nodeId })
-      : undefined
+    // This computer's own, which lost its credential.
+    if (existing) return this.devices.renewSecret(existing.id)
+    return this.devices.create('action-server', entry.label || label, { nodeId })
   }
   get mode() {
     this.refresh()

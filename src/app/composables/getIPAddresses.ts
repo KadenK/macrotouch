@@ -34,15 +34,15 @@ export const useNetwork = () => {
   }
 
   const fetchNetworkIPs = async () => {
-    loading.value = true
-    error.value = null
+    loading.value = !addresses.value.length
     try {
       const data = await $fetch<{ name: string; ip: string }[]>('/api/ip')
 
       currentPort.value = window.location.port || currentPort.value
       protocol.value = window.location.protocol
 
-      addresses.value = data
+      error.value = null
+      if (JSON.stringify(data) !== JSON.stringify(addresses.value)) addresses.value = data
     } catch (err) {
       console.error('Failed to fetch host IPs:', err)
       error.value = 'Could not detect local network interfaces.'

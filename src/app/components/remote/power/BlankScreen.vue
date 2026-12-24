@@ -6,7 +6,7 @@
 <script lang="ts" setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
-/** Covers the page in black. A tap uncovers it until it has been left alone for a while. */
+/** Covers the page in black. A tap or a key uncovers it until it has been left alone for a while. */
 const SHOW_MS = 30_000
 
 const shown = ref(false)
@@ -21,8 +21,21 @@ const onTouch = () => {
   if (shown.value) show()
 }
 
-onMounted(() => document.addEventListener('pointerdown', onTouch, { capture: true }))
+/** Any key shows the page, and that key does nothing else. */
+const onKey = (event: KeyboardEvent) => {
+  if (!shown.value) {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  show()
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onTouch, { capture: true })
+  document.addEventListener('keydown', onKey, { capture: true })
+})
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKey, { capture: true })
   clearTimeout(timer)
   document.removeEventListener('pointerdown', onTouch, { capture: true })
 })

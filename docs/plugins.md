@@ -1,6 +1,6 @@
 # Developing plugins
 
-A plugin is an ordinary package: a `package.json` whose `macrotouch` field is the manifest, and a bundled `server.mjs` entry file. This guide builds one from scratch and installs it. For the full action, checks, settings, live-state and face reference, see [`docs/plugin-system.md`](plugin-system.md). For working code, read the built-in plugins in [`packages/plugins/core-*`](../packages/plugins); they use the same API as yours.
+A plugin is an ordinary package: a `package.json` whose `macrotouch` field is the manifest, and a bundled `server.mjs` entry file. This guide builds one from scratch and installs it. For the full action, checks, settings, live-state and face reference, see the [plugin reference](plugin-system.md). For working code, copy one of the [examples](../examples/README.md), or read the built-in plugins in [`packages/plugins`](../packages/plugins); they use the same API as yours.
 
 ## Build a plugin
 
@@ -12,7 +12,7 @@ pnpm init
 pnpm add -D @macrotouch/plugin-sdk esbuild typescript
 ```
 
-Set up `package.json`. The manifest declares the plugin's id, label and actions; the code for them lives in the entry file:
+Change `package.json` to have these fields, and keep the `devDependencies` that `pnpm add` wrote. The manifest declares the plugin's id, label and actions; the code for them lives in the entry file:
 
 ```json
 {
@@ -62,7 +62,7 @@ import hello from './actions/hello'
 export default definePlugin({ actions: [hello] })
 ```
 
-The SDK's types need `"moduleResolution": "Bundler"` in your `tsconfig.json`. Then build:
+Set `"moduleResolution"` to `Bundler` in your `tsconfig.json`. `Node16` and `NodeNext` work too, but want `.js` at the end of your own imports, as in `./actions/hello.js`. Then build:
 
 ```sh
 pnpm build
@@ -75,7 +75,7 @@ package.json
 server.mjs
 ```
 
-For stateful actions (a toggle that shows On or Off, a value that refreshes while a screen is open), see `states` in [`plugin-system.md`](plugin-system.md), or `packages/plugins/core-media` for a worked example with live state.
+For stateful actions (a toggle that shows On or Off, a value that refreshes while a screen is open), see [Live state](plugin-system.md#live-state), and [`examples/counter`](../examples/counter) for one that works.
 
 ## Organize the source
 
@@ -113,59 +113,92 @@ Declare `"ui": "ui.mjs"`, and any `faces`, in the manifest, and build both files
 
 See [Faces](plugin-system.md#faces) and [Your own controls and layouts](plugin-system.md#your-own-controls-and-layouts) for writing the elements. This layout is a convention: MacroTouch only loads the bundled files. The built-in plugins follow it too, without `src/` since they are bundled with the app.
 
-## Install it
+## Check, pack and install it
 
-Copy the package directory, including the generated `server.mjs`, into the plugins directory under MacroTouch's data directory:
+The SDK comes with a command for both:
+
+```sh
+pnpm macrotouch-plugin check   # would MacroTouch install this folder, and if not, why?
+pnpm macrotouch-plugin pack    # writes hello-package-1.0.0.mtplugin.json, one file to share
+```
+
+In the editor, go to **Settings → Plugins** and choose **Install from folder** or **Install from file**. MacroTouch copies the plugin to every computer it runs actions on, and **Hello package** appears in the action picker with **Say hello** in it. Files and folders starting with `.`, and `node_modules`, are left out, which is why dependencies are bundled.
+
+After a change, build and install it again the same way. Raise `version` when you share it.
+
+`ctx.log` writes to the action server's output, with your plugin's id in front. To see it, start MacroTouch from a terminal: the desktop app by its command, or a checkout with `pnpm dev`.
+
+### Testing it
+
+The built entry file is a normal module, so Node's own test runner can call an action with a context you make up. As `test/hello.test.mjs`, run with `node --test`:
+
+```js
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import plugin from '../server.mjs'
+
+test('greets by name', async () => {
+  const lines = []
+  const ctx = { settings: {}, secrets: {}, log: { log: (line) => lines.push(line) } }
+  await plugin.actions.find((action) => action.id === 'hello').execute({ name: 'Ada' }, ctx)
+  assert.deepEqual(lines, ['Hello, Ada!'])
+})
+```
+
+Give `ctx` what your action uses, such as an `exec` that returns what the real program would.
+
+### Without installing it
+
+While you work on actions, you can copy the folder (a link won't do) into `plugins` in the [data folder](configuration.md#data-folder) and restart MacroTouch after each build:
 
 ```text
-<data dir>/plugins/hello-package/
+~/.macroTouch/plugins/hello-package/
   package.json
   server.mjs
 ```
 
-The default data directory is `~/.macroTouch` on every platform. If `XDG_DATA_HOME` is set, MacroTouch uses that directory; if `MACROTOUCH_DATA_DIR` is set, it takes precedence over both.
+Such a plugin runs on that computer alone, and only its `server.mjs`: it isn't listed in Settings, so it can't have settings, faces or controls of its own. Don't install the same plugin from Settings as well: that one replaces it.
 
-If MacroTouch was started with `MACROTOUCH_DATA_DIR`, use that directory instead. Do not copy `node_modules`; the entry file is bundled so the installed package has no runtime dependency on your build directory.
+## Share it
 
-Restart MacroTouch after copying the package. On a paired phone, open the action picker, find the **Hello package** group, and add **Say hello** to a macro. The action runs on the computer's Action Server, not on the phone.
+Publish the source, and attach the `.mtplugin.json` to a release for people to download. There is no plugin directory yet. A good README says what the plugin needs (programs, a server, a token and how to get it), which systems it runs on, and which version of MacroTouch you tested.
 
-## If the package does not load
+Give it any license you like. The SDK code that ends up in your bundle is under [MIT](../packages/plugin-sdk/LICENSE), which only asks you to keep its notice.
 
-Start MacroTouch from a terminal and leave that terminal open while restarting it. The Action Server's stdout and stderr are forwarded with an `[action-server]` prefix. For a direct diagnostic run, start the Action Server from a MacroTouch checkout (after `pnpm build`) with the same data directory:
+## If it doesn't work
 
-```sh
-MACROTOUCH_DATA_DIR="<data dir>" pnpm start:action
-```
+Look at the plugin's row in **Settings → Plugins** first. It says what is wrong, on which computer:
 
-On PowerShell, use:
+| | |
+|---|---|
+| Not supported | `platforms` leaves this system out. |
+| Missing dependency | A `requires` check failed, usually a program that isn't installed. |
+| Needs setup, Not ready | A `ready` check or `isReady` failed. Actions can be chosen, but not run. |
+| Error | `server.mjs` failed to load or start, or `ui.mjs` failed in this browser. The message is the error itself. |
 
-```powershell
-$env:MACROTOUCH_DATA_DIR = '<data dir>'
-pnpm start:action
-```
+Other things to look at:
 
-Read the first plugin error after startup. A package that fails validation is rejected before its code runs. A package with a valid manifest but a broken `server.mjs` is shown as a plugin error; the import error in the Action Server output identifies the source line or missing export. If the desktop app was launched from a shortcut, its Action Server output is not visible in that shortcut; launch it from a terminal for this diagnostic.
+- **An action or setting is missing:** one that isn't valid is dropped, with a line in the action server's output saying why.
+- **A face is missing from the editor:** its `accepts` has to name one of the action's kinds, and `element` has to match `customElements.define`. The browser's console has errors from `ui.mjs`.
+- **The output has nothing:** the action server's lines start with `[action-server]`. An app started from a shortcut shows them nowhere, so start it from a terminal.
 
-## Rejection reasons
+## What a package has to be
 
-The master and every Action Server validate the package. A package is rejected when any of these is true:
+`check`, the master and every action server apply the same rules:
 
-- The package is empty, is not an object, or has no root `package.json`.
-- It has more than 500 files or is larger than 20 MiB.
-- A path is absolute, contains `..`, `.`, empty segments, backslashes, a NUL, or is longer than 512 characters.
-- Two paths differ only by case, or a path uses the reserved `.sha256` filename.
-- A file is not valid base64.
-- `package.json` is invalid JSON, or `name`, `version`, or `macrotouch` is missing.
-- The manifest has an invalid plugin id, label, API version, platform, setting, check, or action declaration. Plugin ids use lowercase letters, digits, and hyphens, and may not start with `core-`.
-- The declared server entry is missing, unsafe, or not included in the package. If a UI entry is declared, it must also be present and use a safe relative path.
-- The server entry cannot be imported, does not default-export a module, or its module does not export an `actions` array. These appear as a plugin error after package validation.
-- A declared face is malformed, or a package hash does not match its contents.
-- Another loaded plugin already uses the same id.
+- `package.json` is valid and has `name`, `version` and `macrotouch`, whose fields are as in the [reference](plugin-system.md#the-manifest).
+- `id` is lowercase letters, digits and hyphens, and doesn't start with `core-`.
+- `apiVersion` isn't newer than MacroTouch supports.
+- The `server` file is there, or there is a `ui` and `server` is left out. A `ui` that is declared is there too.
+- At most 500 files and 20 MiB. Bundle dependencies rather than shipping `node_modules`.
+- Paths are relative and at most 512 characters, without `..`, backslashes or what Windows can't have in a name (`< > : " | ? *`, `aux`, `con`, …). No two differ only by case, and `.sha256` is reserved.
 
-The package limits are deliberate: bundle dependencies into `server.mjs` rather than shipping `node_modules`.
+After that, `server.mjs` has to import without errors and default-export a module with an `actions` array, whose ids are all different.
 
-## API limits today
+## Versions and safety
 
-The plugin API is still experimental. MacroTouch does not promise a versioned API compatibility guarantee yet: `apiVersion: 1` identifies the current contract, but future releases may require source changes. Plugins are not sandboxed. A package runs with the same operating-system privileges as the Action Server and can execute commands, read files, access the network, and affect the computer. Install only packages you trust.
+`apiVersion` is the version of the API your plugin was written for, now 1. MacroTouch refuses a plugin that asks for a newer one than it has. Additions don't raise it: the [SDK's changelog](../packages/plugin-sdk/CHANGELOG.md) says which MacroTouch one needs, so if you use it, say the same in your README.
 
-For the complete action, checks, settings, live-state, and face reference, see [`docs/plugin-system.md`](plugin-system.md).
+The API is young: until MacroTouch 1.0, a release may need changes in plugins, and the [changelog](../CHANGELOG.md) and the [SDK's](../packages/plugin-sdk/CHANGELOG.md) say so when one does.
+
+Plugins are not sandboxed. One runs as the user MacroTouch runs as, and can read files, run commands and use the network. Install only plugins you trust.

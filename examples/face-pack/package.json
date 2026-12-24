@@ -1,0 +1,23 @@
+{
+  "name": "macrotouch-plugin-big-number",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "macrotouch": {
+    "id": "big-number",
+    "label": "Big number",
+    "icon": "ic:baseline-looks-one",
+    "apiVersion": 1,
+    "ui": "ui.mjs",
+    "faces": [
+      {
+        "id": "percent",
+        "label": "Big percentage",
+        "element": "big-number-percent",
+        "accepts": ["range"],
+        "settings": ["colors", "idle"]
+      }
+    ]
+  }
+}

@@ -8,6 +8,7 @@ import BlankScreen from '~/components/remote/power/BlankScreen.vue'
 import BroadcastOnSystem from '~/components/remote/power/BroadcastOnSystem'
 import ReleaseWakeLock from '~/components/remote/power/ReleaseWakeLock'
 import RunJavaScript from '~/components/remote/power/RunJavaScript'
+import { isMobileDevice } from '~/utils/isMobileDevice'
 
 /**
  * What this web client can do when the computer it follows changes state: its
@@ -79,6 +80,26 @@ const standardBehaviors: PowerBehavior[] = [
   },
 ]
 const pluginBehaviors = shallowRef<PowerBehavior[]>([])
+/**
+ * The component of each plugin behavior, by plugin version and element. The same one is used again when only
+ * a plugin's settings change, since a new one would remount, and so rerun, a behavior in effect.
+ */
+const behaviorComponents = new Map<string, Component<PowerBehaviorProps>>()
+
+function behaviorComponent(plugin: InstalledPlugin, element: string) {
+  const key = `${plugin.id}@${plugin.sha256}/${element}`
+  let component = behaviorComponents.get(key)
+  if (!component) {
+    component = markRaw(
+      defineComponent({
+        props: ['state', 'prevState', 'settings'],
+        setup: (props) => () => h(PluginElement, { tag: element, properties: { ...props } }),
+      }),
+    )
+    behaviorComponents.set(key, component)
+  }
+  return component
+}
 
 export const powerBehaviors = computed(() => [...standardBehaviors, ...pluginBehaviors.value])
 
@@ -89,12 +110,7 @@ export function setPluginPowerBehaviors(plugins: InstalledPlugin[]) {
       ...info,
       id: `${plugin.id}/${info.id}`,
       label: `${info.label} (${plugin.label})`,
-      component: markRaw(
-        defineComponent({
-          props: ['state', 'prevState', 'settings'],
-          setup: (props) => () => h(PluginElement, { tag: element, properties: { ...props } }),
-        }),
-      ),
+      component: behaviorComponent(plugin, element),
     })),
   )
 }
@@ -103,6 +119,7 @@ export function setPluginPowerBehaviors(plugins: InstalledPlugin[]) {
 export const clientInfo = computed<ClientInfo>(() => ({
   type: 'web',
   version,
+  mobile: isMobileDevice,
   powerBehaviors: powerBehaviors.value.map(({ component: _component, ...info }) => info),
 }))
 

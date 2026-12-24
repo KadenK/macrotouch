@@ -28,7 +28,7 @@ model {
 
     plugins = datastore 'Plugin Packages' {
       description 'Every plugin installed from the editor, kept by the master and copied to each action server'
-      technology '~/.macroTouch/plugins'
+      technology '~/.macroTouch/plugin-store'
     }
 
     pluginCopies = datastore 'Plugin Copies' {

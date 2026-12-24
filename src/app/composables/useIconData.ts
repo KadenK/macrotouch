@@ -1,41 +1,30 @@
 import { ref } from 'vue'
-import { icons as icData } from '@iconify-json/ic'
-import { icons as simpleIconsData } from '@iconify-json/simple-icons'
-import { icons as gameIconsData } from '@iconify-json/game-icons'
-import { icons as materialSymbolsData } from '@iconify-json/material-symbols'
-import { icons as codiconData } from '@iconify-json/codicon'
-import { icons as fileIconsData } from '@iconify-json/file-icons'
+import { shippedIconNames } from '~/utils/icons'
 
 const icons = ref<string[]>([])
-const isLoaded = ref(false)
-
-const iconLibrarySources = [
-  { prefix: 'ic', data: icData },
-  { prefix: 'simple-icons', data: simpleIconsData },
-  { prefix: 'game-icons', data: gameIconsData },
-  { prefix: 'material-symbols', data: materialSymbolsData },
-  { prefix: 'codicon', data: codiconData },
-  { prefix: 'file-icons', data: fileIconsData },
-]
+/** Why the list is empty, once loading it has failed. */
+const loadError = ref('')
+let loading: Promise<void> | undefined
 
 export const normalizeIconValue = (value: string) => {
   return value.includes(':') ? value : `ic:${value}`
 }
 
+/** The icons the picker offers, fetched the first time it opens. */
 export const useIconData = () => {
   const loadIcons = () => {
-    if (isLoaded.value) return
-
-    const iconList: string[] = []
-
-    iconLibrarySources.forEach((source) => {
-      Object.keys(source.data.icons).forEach((iconName) => {
-        iconList.push(`${source.prefix}:${iconName}`)
+    if (icons.value.length || loading) return
+    loadError.value = ''
+    loading = shippedIconNames()
+      .then((names) => {
+        icons.value = names
       })
-    })
-
-    icons.value = iconList
-    isLoaded.value = true
+      .catch(() => {
+        loadError.value = 'The icons could not be loaded. Close this window and try again.'
+      })
+      .finally(() => {
+        loading = undefined
+      })
   }
 
   const searchIcons = (query: string) => {
@@ -47,7 +36,7 @@ export const useIconData = () => {
 
   return {
     icons,
-    isLoaded,
+    loadError,
     loadIcons,
     searchIcons,
   }

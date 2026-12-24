@@ -36,6 +36,9 @@ views "4. Flows" {
       else 'token is used or expired' {
         macrotouch.master.gateway -> macrotouch.action.masterLink 'error: pair-failed'
       }
+      else 'another action server has its id' {
+        macrotouch.master.gateway -> macrotouch.action.masterLink 'error: node-id-taken'
+      }
     }
   }
 }

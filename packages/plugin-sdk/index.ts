@@ -11,27 +11,54 @@
  */
 import type { OSPlatform } from '../shared/platform'
 import type { ActionLayout, ActionSetting, ActionStateInfo } from '../shared/types/action'
-import type { ActionAppearance, ActionStateReading, ActionStateValue, MediaInfo } from '../shared/types/actionState'
-import type { ActionOption, Availability, PluginActionManifest, PluginManifest, PluginOS } from '../shared/types/plugin'
-import type { PowerBehaviorInfo, PowerState } from '../shared/types/power'
+import type { ActionAppearance, ActionStateReading } from '../shared/types/actionState'
+import type { Macro } from '../shared/types/macro'
+import type { ActionOption, Availability, PluginActionManifest, PluginOS } from '../shared/types/plugin'
+import type { PowerState } from '../shared/types/power'
 import type { PluginTestResult } from '../shared/protocol/plugins'
 
+export type { OSPlatform, PluginTestResult }
+/** Actions: their settings, layouts and live state. */
 export type {
   ActionLayout,
   ActionSetting,
-  ActionOption,
   ActionStateInfo,
-  ActionStateValue,
-  ActionStateReading,
+  ActionStateKind,
+  PluginActionSetting,
+  SliderLayout,
+  StandardActionSetting,
+} from '../shared/types/action'
+export type {
   ActionAppearance,
+  ActionStateEntry,
+  ActionStateReading,
+  ActionStateValue,
+  JsonValue,
   MediaInfo,
+} from '../shared/types/actionState'
+export type { Color } from '../shared/types/common'
+export type { Icon, Macro } from '../shared/types/macro'
+export type { Step } from '../shared/types/steps'
+/** The manifest, in `package.json`. */
+export type {
+  ActionOption,
   Availability,
+  AvailabilityStatus,
+  CheckRef,
+  CheckSpec,
+  FaceAccepts,
+  FaceSetting,
+  PerOS,
+  PluginActionManifest,
+  PluginFaceManifest,
+  PluginFaceSetting,
   PluginManifest,
   PluginOS,
-  PluginTestResult,
-  PowerBehaviorInfo,
-  PowerState,
-}
+  PluginPowerBehaviorManifest,
+  PluginSettingField,
+  StandardFaceSetting,
+} from '../shared/types/plugin'
+export type { AwayState, PowerBehaviorInfo, PowerState } from '../shared/types/power'
 export { ActionType } from '../shared/types/action'
 /** For a face's `ui.mjs`: which of its declared parts a macro shows (the `parts` face setting). */
 export { shownFaceParts, type FacePart } from '../shared/types/plugin'
@@ -63,10 +90,16 @@ export interface PluginContext {
 /** What a running action gets: the plugin's context, plus what only makes sense during a run. */
 export interface ActionContext extends PluginContext {
   /**
+   * Aborted when the action's 30 seconds are up, or MacroTouch quits. What `exec` and `spawn` started is killed then, but your own
+   * code goes on, so pass this to `fetch` and the like, or check `signal.aborted` in a loop.
+   */
+  signal: AbortSignal
+  /**
    * Run the steps in one of this action's settings of type `steps`, by its key.
    * MacroTouch runs them, on whichever computers they name. Resolves when they
-   * have all finished; rejects when one fails. A long run outlives the action's
-   * own 30 seconds, so return without waiting if that is fine.
+   * have all finished; rejects when one fails. Call it while `execute` is
+   * running. Waiting for it counts toward the action's 30 seconds, but the steps
+   * don't: they go on after the action has returned or run out of time.
    */
   runSteps(key: string): Promise<void>
 }
@@ -75,7 +108,7 @@ export interface ActionContext extends PluginContext {
 export type ActionHandler = (parameters: Parameters, ctx: ActionContext) => unknown | Promise<unknown>
 
 /** A code-side check: same result shape as the manifest's templated checks. */
-export type CodeCheck = (ctx: PluginContext, parameters?: Parameters) => Availability | Promise<Availability>
+export type CodeCheck = (ctx: PluginContext) => Availability | Promise<Availability>
 
 /** Live state, polled with `get` or pushed with `subscribe` (at least one). */
 export interface PluginActionState extends ActionStateInfo {
@@ -145,3 +178,48 @@ export const missing = (message: string, hint?: string): Availability => ({
   message,
   hint,
 })
+
+// --- What MacroTouch sets on the custom elements in `ui.mjs`, as properties, again whenever they change. ---
+
+/** On a face. It dispatches `trigger` (`detail`: an {@link ActionStateValue}, or nothing) to run the action. */
+export interface FaceElementProps {
+  /** Without the action's settings, which a remote doesn't get. */
+  macro: Omit<Macro, 'parameters' | 'stateKey'>
+  /** The latest live reading. In the editor, the state's `preview`; absent when there is none. */
+  entry?: { value: ActionStateReading; appearance?: ActionAppearance }
+  /** `edit` in the editor, where a tap must not run anything. */
+  mode: 'interact' | 'edit'
+  /** Whether to draw the macro's name. */
+  showLabel: boolean
+}
+
+/** On your own control for a face setting. It dispatches `change` (`detail`: the new value, any JSON). */
+export interface FaceSettingElementProps {
+  macro: Macro
+  /** The live state the face draws, if the action has one. */
+  state?: ActionStateInfo
+  /** What it saved before. */
+  value?: unknown
+}
+
+/** On your own control for an action setting. It dispatches `change` (`detail`: the new value, any JSON). */
+export interface ActionSettingElementProps {
+  value?: unknown
+  /** Every setting's value, by key. */
+  parameters: Record<string, unknown>
+  /** The setting's `options`, or those from the action's `options` when it is `dynamicOptions`. */
+  options: (string | ActionOption)[]
+}
+
+/** On your own layout. */
+export interface LayoutElementProps {
+  parameters: Record<string, unknown>
+}
+
+/** On a power behavior, just after it is connected. */
+export interface PowerBehaviorElementProps {
+  state: PowerState
+  /** Undefined for the first state since the page loaded or began following the computer. */
+  prevState?: PowerState
+  settings: Record<string, unknown>
+}

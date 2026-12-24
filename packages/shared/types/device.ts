@@ -30,6 +30,8 @@ export interface DeviceSettings {
   defaultScreenId?: string | null
   /** Keep the remote's display from sleeping. */
   keepAwake?: boolean
+  /** Go fullscreen on the first tap, where the browser allows it. Absent: only on a phone or tablet ({@link ClientInfo.mobile}). */
+  attemptFullscreen?: boolean
   /** Lock or, where the browser cannot lock, rotate the remote's layout. */
   orientation?: ScreenOrientationSetting
   /**

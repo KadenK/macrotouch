@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { PluginContext } from '../../../plugin-sdk'
+import type { PluginContext } from '../../../plugin-sdk/index'
 
 /** Whether this desktop follows GNOME's settings and session services. */
 export const isGnome = (): boolean => /GNOME|Unity|Budgie/i.test(process.env.XDG_CURRENT_DESKTOP ?? '')

@@ -14,7 +14,7 @@
     </div>
     <!-- Sentinel element for infinite scroll detection -->
     <div ref="sentinel" class="sentinel" />
-    <div v-if="icons.length === 0" class="empty-state">No icons found</div>
+    <div v-if="icons.length === 0" class="empty-state" role="status">{{ emptyText }}</div>
   </div>
 </template>
 
@@ -25,6 +25,8 @@ const ICONS_PER_BATCH = 75
 
 const props = defineProps<{
   icons: string[]
+  /** Shown when there are none. */
+  emptyText: string
 }>()
 
 const emit = defineEmits<{

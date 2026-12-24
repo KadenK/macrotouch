@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      icons:
+        patterns: ['@iconify-json/*', '@iconify/*']
+      # These two have to stay at the same version.
+      sharp:
+        patterns: ['sharp', '@img/*']
+      minor:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']

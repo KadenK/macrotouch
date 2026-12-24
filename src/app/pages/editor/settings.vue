@@ -22,22 +22,20 @@
           </SettingRow>
         </SettingsGroup>
 
-        <SettingsGroup title="System">
-          <template v-if="desktop">
-            <SettingRow label="Start on boot">
-              <ToggleSwitch v-model="startOnBoot" aria-label="Start on boot" />
-            </SettingRow>
-            <SettingRow label="Show tray icon">
-              <ToggleSwitch v-model="trayEnabled" aria-label="Show tray icon" />
-            </SettingRow>
-            <SettingRow
-              label="Minimize on close"
-              :hint="trayEnabled ? undefined : '&quot;Show tray icon&quot; must be enabled'"
-              :disabled="!trayEnabled"
-            >
-              <ToggleSwitch v-model="minimizeOnClose" :disabled="!trayEnabled" aria-label="Minimize on close" />
-            </SettingRow>
-          </template>
+        <SettingsGroup v-if="desktop" title="System">
+          <SettingRow label="Start on boot">
+            <ToggleSwitch v-model="startOnBoot" aria-label="Start on boot" />
+          </SettingRow>
+          <SettingRow label="Show tray icon">
+            <ToggleSwitch v-model="trayEnabled" aria-label="Show tray icon" />
+          </SettingRow>
+          <SettingRow
+            label="Minimize on close"
+            :hint="trayEnabled ? undefined : '&quot;Show tray icon&quot; must be enabled'"
+            :disabled="!trayEnabled"
+          >
+            <ToggleSwitch v-model="minimizeOnClose" :disabled="!trayEnabled" aria-label="Minimize on close" />
+          </SettingRow>
         </SettingsGroup>
       </template>
 
@@ -53,9 +51,6 @@
           </SettingRow>
           <SettingRow label="Hide blank buttons">
             <ToggleSwitch v-model="hideBlankButtons" aria-label="Hide blank buttons" />
-          </SettingRow>
-          <SettingRow label="Attempt to Fullscreen">
-            <ToggleSwitch v-model="attemptFullscreen" aria-label="Attempt to Fullscreen" />
           </SettingRow>
         </SettingsGroup>
 
@@ -100,6 +95,7 @@ import { useMacroStore } from '~/stores/macro'
 import { useTheme } from '~/composables/useTheme'
 import { colorFromHex, colorToHex } from '~~/packages/shared/types'
 import type { MacroSettings } from '~~/packages/shared/types'
+import type { DesktopSettings } from '~/types/electron'
 import ColorInput from '~/components/input/colorInput.vue'
 import SidebarContent from '~/components/layout/SidebarContent.vue'
 import GridSizeInput from '~/components/screen/GridSizeInput.vue'
@@ -152,7 +148,6 @@ function colorSetting(key: 'defaultScreenBgColor' | 'defaultMacroIconColor' | 'd
 const showEditorLabels = setting('showEditorLabels')
 const showRemoteLabels = setting('showRemoteLabels')
 const hideBlankButtons = setting('hideBlankButtons')
-const attemptFullscreen = setting('attemptFullscreen')
 const swipeToChangeScreens = setting('swipeToChangeScreens')
 const screenBgHex = colorSetting('defaultScreenBgColor')
 const macroIconHex = colorSetting('defaultMacroIconColor')
@@ -161,19 +156,12 @@ const screenSize = setting('defaultScreenSize')
 const buttonHaptics = setting('buttonHaptics')
 
 // --- Desktop app settings (only present inside Electron) ---
-type DesktopSettings = { trayEnabled: boolean; minimizeOnClose: boolean; startOnBoot: boolean }
-type DesktopSettingsAPI = {
-  getDesktopSettings: () => Promise<DesktopSettings>
-  updateDesktopSettings: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>
-}
-const electronAPI = import.meta.client
-  ? (window as unknown as { electronAPI?: DesktopSettingsAPI }).electronAPI
-  : undefined
+const electronAPI = window.electronAPI
 
 const desktop = ref<DesktopSettings | null>(null)
 
 onMounted(async () => {
-  if (electronAPI?.getDesktopSettings) desktop.value = await electronAPI.getDesktopSettings()
+  if (electronAPI) desktop.value = await electronAPI.getDesktopSettings()
 })
 
 function desktopSetting<K extends keyof DesktopSettings>(key: K) {

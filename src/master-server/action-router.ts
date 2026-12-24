@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { PluginSecrets } from '../../packages/shared/protocol/plugins'
 import type { ActionResult, ListOptions, ProtocolError, RunAction, TestPlugin } from '../../packages/shared/protocol'
 import type { ActionStateReading, ActionStateValue } from '../../packages/shared/types/actionState'
 import type { ActionStateKind } from '../../packages/shared/types/action'
@@ -28,6 +29,8 @@ const failed = (code: ProtocolError['code'], message: string, details?: unknown)
   ok: false,
   error: { code, message, ...(details === undefined ? {} : { details }) },
 })
+
+const unanswered = failed('action-failed', 'The action server did not answer')
 
 /** Sends requests to action servers and matches up their answers. */
 export class ActionRouter {
@@ -83,6 +86,13 @@ export class ActionRouter {
     this.reply(client, message.requestId, outcome)
   }
 
+  /** Resolves to whether the node has these secrets now. */
+  async sendSecrets(node: NodeSocket, message: PluginSecrets): Promise<boolean> {
+    const outcome = await this.request(node, message)
+    // Action servers up to 0.0.9 save them without answering.
+    return outcome.ok || (outcome === unanswered && node.readyState === 1)
+  }
+
   /** Answer a client's request. */
   reply(client: NodeSocket, requestId: string, outcome: Outcome): void {
     const message: ActionResult = { type: 'action-result', requestId, ...outcome }
@@ -120,10 +130,7 @@ export class ActionRouter {
       return Promise.resolve(failed('action-failed', 'Too many requests in flight'))
     return new Promise((settle) => {
       const requestId = randomUUID()
-      const timer = setTimeout(
-        () => this.settle(requestId, failed('action-failed', 'The action server did not answer')),
-        60_000,
-      )
+      const timer = setTimeout(() => this.settle(requestId, unanswered), 60_000)
       timer.unref()
       this.pending.set(requestId, { node, client, owner, timer, settle })
       node.send(JSON.stringify({ ...message, requestId }))

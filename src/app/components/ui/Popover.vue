@@ -43,13 +43,16 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') close()
+  if (event.key !== 'Escape') return
+  // Used up, so a dialog around this stays open.
+  event.preventDefault()
+  close()
 }
 
 function listen(on: boolean) {
   const method = on ? 'addEventListener' : 'removeEventListener'
   document[method]('pointerdown', onPointerDown)
-  document[method]('keydown', onKeydown)
+  document[method]('keydown', onKeydown, true)
 }
 
 watch(open, (isOpen) => {

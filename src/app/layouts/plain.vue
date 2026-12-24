@@ -1,7 +1,7 @@
 <template>
-  <div class="plain-layout">
+  <main class="plain-layout">
     <slot />
-  </div>
+  </main>
 </template>
 
 <style scoped>

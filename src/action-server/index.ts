@@ -3,7 +3,7 @@ import { DEFAULT_MASTER } from '../../packages/shared/websocket'
 import { connectToMaster, nodeId } from './master-link'
 import { StateMonitor } from './monitor'
 import { watchPower } from './power'
-import { run } from './runner'
+import { run, stopRuns } from './runner'
 import { PluginHost } from './plugin-host'
 
 /**
@@ -16,6 +16,10 @@ import { PluginHost } from './plugin-host'
  */
 
 const url = process.env.MACROTOUCH_MASTER_URL || `ws://${DEFAULT_MASTER.host}:${DEFAULT_MASTER.wsPort}`
+// Replaced below, once there is something to stop. The master can go away before that.
+let stop = (): void => process.exit(0)
+for (const event of ['SIGINT', 'SIGTERM', 'disconnect']) process.once(event, () => stop())
+
 const host = new PluginHost()
 await host.load()
 const monitor = new StateMonitor(host, nodeId, (states) => link.sendState(states))
@@ -53,12 +57,15 @@ const link = connectToMaster(url, host, {
 
 host.onReload((id, before) => monitor.pluginReload(id, before))
 host.onChange(() => link.resendHello())
-const stop = () => {
+let stopping = false
+stop = () => {
+  if (stopping) return
+  stopping = true
   power.stop()
   monitor.stop()
   link.close()
-  void host.dispose()
+  stopRuns()
+  // The master ends this process after 2 seconds, so a plugin that takes longer is not waited for.
+  setTimeout(() => process.exit(0), 1500)
+  void host.dispose().finally(() => process.exit(0))
 }
-process.once('SIGINT', stop)
-process.once('SIGTERM', stop)
-process.once('disconnect', stop)

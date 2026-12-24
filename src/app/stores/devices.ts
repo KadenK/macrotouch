@@ -43,7 +43,7 @@ export const useDevicesStore = defineStore('Devices', () => {
 
   function applyClosed(closed: PairClosed) {
     prompts.value = prompts.value.filter((p) => p.requestId !== closed.requestId)
-    delete challenges.value[closed.requestId]
+    Reflect.deleteProperty(challenges.value, closed.requestId)
     outcome.value = closed
     if (outcomeTimer) clearTimeout(outcomeTimer)
     outcomeTimer = setTimeout(() => (outcome.value = null), 4000)

@@ -33,8 +33,9 @@ views "4. Flows" {
     user -> macrotouch.editor.pluginsPage 'enters token'
     macrotouch.editor.pluginsPage -> macrotouch.editor.ws 'send(plugin-secrets)'
     macrotouch.editor.ws -> macrotouch.master.gateway 'plugin-secrets'
-    macrotouch.master.gateway -> macrotouch.action.masterLink 'plugin-secrets (relayed, not stored)'
+    macrotouch.master.gateway -> macrotouch.action.masterLink 'plugin-secrets (when it connects, if offline)'
     macrotouch.action.masterLink -> macrotouch.action.pluginSettings 'setSecrets()'
     macrotouch.action.pluginSettings -> macrotouch.pluginSecrets 'write'
+    macrotouch.master.gateway <- macrotouch.action.masterLink 'action-result: forget them'
   }
 }

@@ -21,7 +21,7 @@
   --color-text-strong: #111827;
   --color-text-label: #374151;
   --color-text-subtle: #6b7280;
-  --color-text-faint: #9ca3af;
+  --color-text-faint: #68707d;
   --color-neutral: #e5e7eb;
   --color-cell: #cfcfcf;
   --color-cell-hover: #bdbdbd;
@@ -35,7 +35,10 @@
   --v-text-muted: #555;
 
   /* State */
+  /* A background under white text, and text of its own. */
   --color-danger: #dc2626;
+  --color-danger-text: #dc2626;
+  --color-warning: #b45309;
 
   /* Typography */
   --font-sans: "Space Grotesk", "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -82,9 +85,10 @@
 }
 
 :root[data-theme='dark'] {
-  --color-primary: #3b82f6;
+  --color-primary: #5b97f8;
   --color-primary-600: #2563eb;
   --color-primary-50: rgba(59, 130, 246, 0.16);
+  --color-danger-text: #f87171;
 
   --color-ink: #f1f1f1;
   --color-ink-2: #d4d4d4;
@@ -99,7 +103,7 @@
   --color-text-strong: #fafafa;
   --color-text-label: #d4d4d4;
   --color-text-subtle: #a3a3a3;
-  --color-text-faint: #737373;
+  --color-text-faint: #8f8f8f;
   --color-neutral: #333333;
   --color-cell: #2e2e2e;
   --color-cell-hover: #3b3b3b;
@@ -239,6 +243,15 @@ p {
 .btn-primary:hover:not(:disabled),
 .save-btn:hover:not(:disabled) {
   background: var(--color-primary-600);
+}
+
+/* The dark theme's primary is for text and outlines; white text on it needs a deeper one. */
+:root[data-theme='dark'] :is(.btn-primary, .save-btn) {
+  background: var(--color-primary-600);
+
+  &:hover:not(:disabled) {
+    background: #1d4ed8;
+  }
 }
 
 /* Secondary */

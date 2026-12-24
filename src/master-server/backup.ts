@@ -98,7 +98,7 @@ export function createBackups({
     return file
   }
 
-  const parse = (file: Buffer) => {
+  const parse = async (file: Buffer) => {
     let backup: Partial<Backup>
     try {
       backup = JSON.parse(file.toString('utf8'))
@@ -136,22 +136,23 @@ export function createBackups({
       }
     })
     const files = isObj(backup.images) ? Object.entries(backup.images) : []
-    const pictures = files.map(([name, data]) => {
+    const pictures: Awaited<ReturnType<MacroImages['check']>>[] = []
+    for (const [name, data] of files) {
       try {
-        return images.check(name, Buffer.from(typeof data === 'string' ? data : '', 'base64'))
+        pictures.push(await images.check(name, Buffer.from(typeof data === 'string' ? data : '', 'base64')))
       } catch (error) {
         if (error instanceof ImageError)
           throw new BackupError(`An image in the backup cannot be used: ${error.message}`)
         throw error
       }
-    })
+    }
     const state = structuredClone({ macros, screens }) as unknown as MacroState
     migrateState(state)
     return { state, settings: readSettings(settings), packages, pictures }
   }
 
   const restore = async (file: Buffer): Promise<RestoreResult> => {
-    const { state, settings, packages, pictures } = parse(file)
+    const { state, settings, packages, pictures } = await parse(file)
     const previous = await keepCopy()
     for (const picture of pictures) await images.write(picture)
 

@@ -193,6 +193,8 @@ function onListKeydown(event: KeyboardEvent) {
     close(true)
     return
   }
+  // The list hangs outside the dialog, so Tab goes on from the button it belongs to.
+  if (event.key === 'Tab') return close(true)
   if (event.key === 'Enter') {
     event.preventDefault()
     select(highlight.value)
@@ -259,7 +261,7 @@ onBeforeUnmount(() => {
   outline-offset: -2px;
 }
 .trigger.stale {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 .trigger-text {
   display: flex;

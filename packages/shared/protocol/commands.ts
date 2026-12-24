@@ -3,36 +3,31 @@ import type { MacroScreen, Position } from '../types/screen'
 import type { MacroSettings } from '../types/state'
 
 /**
- * State commands: client to master, one per user edit.
- *
- * The master owns the state. A client sends what it wants changed and waits for
- * the `state-patch` that comes back; it never sends the whole state.
+ * What an editor sends for each change the user makes. The master answers all pages with a `state-patch`, or this one
+ * with an `error`.
  */
 
-/** Where a newly created macro goes. */
+/** The cell for a macro. */
 export interface MacroPlacement {
   screenId: string
   position: Position
 }
 
-/**
- * Create or replace a macro. `placement` is set only when creating one, to put
- * it in a cell; editing an existing macro leaves it out.
- */
+/** Save a macro. A new one comes with the cell to put it in. */
 export interface UpsertMacroCommand {
   type: 'upsert-macro'
   macro: Macro
   placement?: MacroPlacement
 }
 
-/** Remove the macro in a cell, and clear the cell. */
+/** Delete the macro in a cell. */
 export interface DeleteMacroCommand {
   type: 'delete-macro'
   screenId: string
   position: Position
 }
 
-/** Move a macro between two cells of one screen. */
+/** Move a macro to another cell of its screen, or swap it with the one there. */
 export interface MoveMacroCommand {
   type: 'move-macro'
   screenId: string
@@ -52,19 +47,19 @@ export interface ResizeMacroCommand {
   anchor?: Position
 }
 
-/** Create or replace a screen. */
+/** Save a screen, new or not. */
 export interface UpsertScreenCommand {
   type: 'upsert-screen'
   screen: MacroScreen
 }
 
-/** Remove a screen and every macro on it. */
+/** Delete a screen together with its macros. */
 export interface DeleteScreenCommand {
   type: 'delete-screen'
   screenId: string
 }
 
-/** Change some settings. Fields left out keep their current value. */
+/** Change the settings that are in it, and only those. */
 export interface UpdateSettingsCommand {
   type: 'update-settings'
   settings: Partial<MacroSettings>
@@ -72,7 +67,7 @@ export interface UpdateSettingsCommand {
 
 /**
  * Enable or disable an installed plugin, or change its non-secret settings.
- * Fields left out keep their value; `settings` keys are merged. Local editor only.
+ * Fields left out keep their value; `settings` keys are merged.
  */
 export interface UpdatePluginCommand {
   type: 'update-plugin'
@@ -81,7 +76,7 @@ export interface UpdatePluginCommand {
   settings?: Record<string, unknown>
 }
 
-/** Uninstall a plugin from the master and every action server. Local editor only. */
+/** Uninstall a plugin from the master and every action server. */
 export interface DeletePluginCommand {
   type: 'delete-plugin'
   pluginId: string
@@ -97,5 +92,3 @@ export type StateCommand =
   | UpdateSettingsCommand
   | UpdatePluginCommand
   | DeletePluginCommand
-
-export type StateCommandType = StateCommand['type']

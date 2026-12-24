@@ -5,18 +5,17 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 
+const fromHere = (file: string) => fileURLToPath(new URL(file, import.meta.url))
+
 /**
- * Which action server to run. `MACROTOUCH_ACTION_ENTRY` wins, and the dev
- * scripts set it to the TypeScript source: without it a `.out/action` bundle
- * left behind by an earlier `pnpm build` shadows the source, and edits to
- * `src/action-server/` silently stop taking effect in dev.
+ * What Node has to run for an action server: the file in `MACROTOUCH_ACTION_ENTRY`, else the built one, else the
+ * source. `pnpm dev` names the source, or it would get whatever the last `pnpm build` made.
  */
-function resolveEntry(): string {
-  const override = process.env.MACROTOUCH_ACTION_ENTRY
-  if (override) return path.resolve(override)
-  const bundle = fileURLToPath(new URL('../../.out/action/index.mjs', import.meta.url))
-  if (existsSync(bundle)) return bundle
-  return fileURLToPath(new URL('../action-server/index.ts', import.meta.url))
+function actionServerArgs(): string[] {
+  const named = process.env.MACROTOUCH_ACTION_ENTRY
+  const built = fromHere('../../.out/action/index.mjs')
+  const file = named ? path.resolve(named) : existsSync(built) ? built : fromHere('../action-server/index.ts')
+  return path.extname(file) === '.ts' ? ['--import', 'tsx', file] : [file]
 }
 
 const MIN_DELAY_MS = 1000
@@ -48,10 +47,8 @@ export function createActionServerLauncher({
   }
 
   const spawnChild = () => {
-    const entry = resolveEntry()
-    const args = entry.endsWith('.ts') ? ['--import', 'tsx', entry] : [entry]
     const startedAt = Date.now()
-    const processChild = spawn(process.execPath, args, {
+    const processChild = spawn(process.execPath, actionServerArgs(), {
       env: {
         ...process.env,
         MACROTOUCH_MASTER_URL: masterUrl,
@@ -107,7 +104,9 @@ export function createActionServerLauncher({
           clearTimeout(timer)
           resolve()
         })
-        processChild.kill('SIGTERM')
+        // Windows has no signals: SIGTERM would end it before its plugins could stop. It also stops when this closes.
+        if (process.platform === 'win32' && processChild.connected) processChild.disconnect()
+        else processChild.kill('SIGTERM')
       })
     },
   }

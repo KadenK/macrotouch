@@ -25,10 +25,14 @@
             <a :href="CERTIFICATE_URL" class="link">Download the certificate</a
             >{{ system === 'ios' ? ' in Safari, and choose Allow.' : '.' }}
           </li>
+          <li>
+            Before trusting it, check that the SHA-256 fingerprint your device shows is the one in the editor, under
+            Settings → Connection.
+          </li>
           <li v-for="step in STEPS[system]" :key="step">{{ step }}</li>
           <li>Come back to this page.</li>
         </ol>
-        <p class="hint">It is only accepted for devices on your own network, never for websites.</p>
+        <p class="hint">It is limited to private addresses and .local names, so it can't vouch for websites.</p>
       </section>
 
       <button v-if="!canContinue" class="btn btn-primary" @click="check">Try again</button>
@@ -139,6 +143,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', onVisible
   align-items: center;
   justify-content: center;
   gap: var(--space-4);
+  box-sizing: border-box;
   min-height: 100vh;
   padding: var(--space-6);
   text-align: center;

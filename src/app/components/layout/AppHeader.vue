@@ -1,6 +1,6 @@
 <template>
   <header class="app-header">
-    <NuxtLink to="/editor" class="brand-link">
+    <NuxtLink to="/editor" class="brand-link" aria-label="MacroTouch">
       <Icon class="logo" name="mt:logo" size="2rem" />
       <span class="brand">MacroTouch</span>
     </NuxtLink>
@@ -13,11 +13,11 @@
 
     <div class="header-actions">
       <button
-        v-if="canOpenMacroPad"
+        v-if="desktopApp"
         type="button"
-        class="btn btn-secondary macropad-btn"
+        class="btn btn-secondary open-macropad"
         title="Open the MacroPad in its own window"
-        @click="openMacroPad"
+        @click="desktopApp.openMacroPad()"
       >
         <Icon name="mdi:tablet-dashboard" size="1.1rem" />
         MacroPad
@@ -29,30 +29,12 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, onMounted } from 'vue'
 import ConnectionStatus from '~/components/ConnectionStatus.vue'
 import NavTab from '~/components/ui/NavTab.vue'
 import NavTabs from '~/components/ui/NavTabs.vue'
 
-/**
- * The MacroPad shortcut, shown only in the desktop app.
- *
- * A browser tab has no way to open a window the master would trust, so the
- * button would do nothing there; the phone reaches the same page by its URL.
- * Resolved on mount because the preload bridge is not there during SSR.
- */
-type MacroPadAPI = { openMacroPad?: () => Promise<void> }
-
-const canOpenMacroPad = ref(false)
-
-onMounted(() => {
-  canOpenMacroPad.value =
-    typeof (window as unknown as { electronAPI?: MacroPadAPI }).electronAPI?.openMacroPad === 'function'
-})
-
-function openMacroPad() {
-  void (window as unknown as { electronAPI?: MacroPadAPI }).electronAPI?.openMacroPad?.()
-}
+/** Only there in the desktop app. In a browser, `/remote` can be opened in a tab of its own instead. */
+const desktopApp = window.electronAPI
 </script>
 
 <style scoped>
@@ -85,8 +67,6 @@ function openMacroPad() {
   margin-left: var(--space-8);
 }
 
-/* Pushed to the right edge. The connection banner inside is only present while
-   the connection is down, so the button sits on the edge the rest of the time. */
 .header-actions {
   display: flex;
   align-items: center;
@@ -94,8 +74,22 @@ function openMacroPad() {
   margin-left: auto;
 }
 
-.macropad-btn {
-  padding: 0.35rem 0.85rem;
+.open-macropad {
   white-space: nowrap;
+  padding: 0.35rem 0.85rem;
+}
+
+@media (max-width: 720px) {
+  .app-header {
+    padding: 0 var(--space-3);
+  }
+
+  .brand {
+    display: none;
+  }
+
+  .header-tabs {
+    margin-left: var(--space-2);
+  }
 }
 </style>

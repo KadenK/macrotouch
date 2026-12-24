@@ -1,7 +1,7 @@
 import { uuid } from '../uuid'
 import type { Color } from './common'
 import { createColor } from './common'
-import type { ActionAppearance } from './actionState'
+import type { ActionAppearance, ActionStateKey } from './actionState'
 import type { ActionStateKind } from './action'
 import type { NodeId } from './node'
 
@@ -71,7 +71,10 @@ export interface Macro {
   icon: Icon
   iconColor: Color
   backgroundColor: Color
-  parameters?: Record<string, any>
+  /** Not on a remote: what a macro does is no business of the device that shows it. */
+  parameters?: Record<string, unknown>
+  /** Only on a remote, in place of the settings: the key its live reading comes under. */
+  stateKey?: ActionStateKey
   /**
    * How the macro looks for each live value of a stateful action, keyed by
    * `String(value)` (`'true'`, `'false'`). Fields left out fall back to the

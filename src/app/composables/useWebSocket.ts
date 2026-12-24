@@ -1,46 +1,13 @@
 import { useRuntimeConfig } from '#app'
+import { computed, readonly, ref } from 'vue'
 import { HEARTBEAT_TIMEOUT_MS, WEBSOCKET_PORT } from '~~/packages/shared/websocket'
 import { PROTOCOL_VERSION } from '~~/packages/shared/protocol'
-import type {
-  ActionResult,
-  ActionStateMessage,
-  CatalogsMessage,
-  ClientToMasterMessage,
-  DevicesMessage,
-  DeviceUpdate,
-  EnrollmentToken,
-  MasterToClientMessage,
-  PairChallenge,
-  PairClosed,
-  PairingMode,
-  PairPrompt,
-  PowerStatesMessage,
-  ProtocolError,
-  ProtocolErrorCode,
-  Snapshot,
-  StatePatch,
-} from '~~/packages/shared/protocol'
+import type { ClientToMasterMessage, MasterToClientMessage, ProtocolError } from '~~/packages/shared/protocol'
 import { clientInfo } from '~/composables/usePowerBehaviors'
+import { REFUSALS } from '~/utils/refusals'
 
-type WebSocketHandlers = {
-  snapshot?: (snapshot: Snapshot) => void
-  patch?: (patch: StatePatch) => void
-  catalogs?: (catalogs: CatalogsMessage) => void
-  actionState?: (states: ActionStateMessage['states']) => void
-  actionResult?: (result: ActionResult) => void
-  devices?: (message: DevicesMessage) => void
-  deviceUpdate?: (message: DeviceUpdate) => void
-  powerStates?: (message: PowerStatesMessage) => void
-  pairingMode?: (message: PairingMode) => void
-  pairPrompt?: (message: PairPrompt) => void
-  pairChallenge?: (message: PairChallenge) => void
-  pairClosed?: (message: PairClosed) => void
-  enrollmentToken?: (message: EnrollmentToken) => void
-  error?: (error: ProtocolError) => void
-  open?: () => void
-  close?: () => void
-  socketError?: (error: Event) => void
-}
+type MessageType = MasterToClientMessage['type']
+type MessageHandler<T extends MessageType> = (message: Extract<MasterToClientMessage, { type: T }>) => void
 
 /** `/remote` is the touch runtime and `/editor*` is the editor. Other pages (claim, pair) have no session to open. */
 export const roleForPath = (pathname: string): 'remote' | 'editor' | null => {
@@ -64,28 +31,12 @@ export const masterSocketUrl = (): string => {
 }
 
 /**
- * Connection state as the UI needs to see it.
- *
- * `reconnecting` means the last known layout is still on screen but may be
- * stale. `offline` is terminal: the master refused this client, so retrying
- * would not help and the UI should say why.
+ * While `reconnecting`, the page still shows what it last got. `offline` is for good: the master refused this page,
+ * and trying again would not change that.
  */
 export type ConnectionStatus = 'connecting' | 'open' | 'reconnecting' | 'offline'
 
-/**
- * Refusals, as opposed to a dropped wire. These stop the retry loop.
- *
- * A device that is unpaired or was revoked has to stop and show the pairing
- * screen rather than hammer the master. Every other code is recoverable and
- * leaves the connection alone.
- */
-const FATAL_CODES = new Set<ProtocolErrorCode>([
-  'unsupported-protocol-version',
-  'not-paired',
-  'revoked',
-  'bad-origin',
-  'wrong-role',
-])
+const isFinal = ({ code }: ProtocolError) => code in REFUSALS || code === 'unsupported-protocol-version'
 
 /**
  * Call when a websocket closed without ever opening. Some browsers, Safari on
@@ -112,77 +63,57 @@ const CONNECT_TIMEOUT_MS = 8000
 
 const createWebSocket = () => {
   const ws = ref<WebSocket | null>(null)
-  const isConnected = ref(false)
   const status = ref<ConnectionStatus>('connecting')
+  const isConnected = computed(() => status.value === 'open')
   const fatalError = ref<ProtocolError | null>(null)
-  const handlers = reactive<WebSocketHandlers>({})
+  /** What to do with each message. Set once, and kept from one connection to the next. */
+  const handlers: { [T in MessageType]?: MessageHandler<T> } = {}
 
-  // Handlers are registered once by the sync plugin and outlive any single
-  // socket, so reconnecting is just a new socket plus another `hello`.
-  let retryTimer: ReturnType<typeof setTimeout> | null = null
-  let retryDelay = FIRST_RETRY_MS
   let stopped = false
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryDelay = FIRST_RETRY_MS
   /** Failed attempts since the page loaded, until one succeeds. */
   let refusals: number | null = 0
   /** Runs out when the master has gone without closing the connection, as when its computer sleeps. */
-  let silenceTimer: ReturnType<typeof setTimeout> | null = null
+  let silenceTimer: ReturnType<typeof setTimeout> | undefined
   let heardAt = Date.now()
 
-  function clearRetry() {
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer)
-      retryTimer = null
-    }
+  function retryLater() {
+    clearTimeout(retryTimer)
+    // Up to half as long again, at random, or all remotes would come back in the same moment after a restart.
+    retryTimer = setTimeout(openSocket, retryDelay * (1 + Math.random() / 2))
+    retryDelay = Math.min(MAX_RETRY_MS, retryDelay * 2)
   }
 
-  function scheduleRetry() {
-    if (stopped || fatalError.value || retryTimer !== null) return
-    status.value = 'reconnecting'
-    // Jitter so a roomful of clients does not retry in lockstep after a restart.
-    const delay = retryDelay + Math.random() * retryDelay * 0.5
-    retryTimer = setTimeout(() => {
-      retryTimer = null
-      openSocket()
-    }, delay)
-    retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS)
-  }
-
-  /** Skip the remaining backoff — the reason we were offline just went away. */
+  /** For when something changed that may have been the reason for the failed attempts. */
   function retryNow() {
     if (stopped || fatalError.value || ws.value) return
-    clearRetry()
+    clearTimeout(retryTimer)
     retryDelay = FIRST_RETRY_MS
     openSocket()
   }
 
   function openSocket() {
-    if (ws.value) return
-
     const role = roleForPath(window.location.pathname)
-    if (!role) return
-
+    if (!role || ws.value) return
     if (status.value !== 'reconnecting') status.value = 'connecting'
-
     const socket = new WebSocket(masterSocketUrl())
     ws.value = socket
 
     const closed = () => {
-      if (silenceTimer !== null) clearTimeout(silenceTimer)
-      isConnected.value = false
+      clearTimeout(silenceTimer)
       ws.value = null
-      handlers.close?.()
       // Twice, so a master that is just starting isn't taken for a refusal.
       if (refusals !== null && ++refusals >= 2) void leaveIfCertificateRefused()
-      if (fatalError.value) status.value = 'offline'
-      else if (stopped) status.value = 'offline'
-      else scheduleRetry()
-      console.log('WebSocket disconnected')
+      const final = stopped || !!fatalError.value
+      status.value = final ? 'offline' : 'reconnecting'
+      if (!final) retryLater()
     }
     const dropAfter = (ms: number) => {
-      if (silenceTimer !== null) clearTimeout(silenceTimer)
+      clearTimeout(silenceTimer)
       silenceTimer = setTimeout(() => {
         // Closing waits for an answer that won't come, so let go of it first.
-        socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
+        socket.onopen = socket.onmessage = socket.onclose = null
         socket.close()
         closed()
       }, ms)
@@ -196,89 +127,25 @@ const createWebSocket = () => {
     socket.onopen = () => {
       heard()
       refusals = null
-      isConnected.value = true
-      status.value = 'open'
       retryDelay = FIRST_RETRY_MS
-      // hello first, always. The master answers with a snapshot, and the store
-      // applies that wholesale — so replaying it here is what resyncs a client
-      // that has been away.
+      status.value = 'open'
+      // The master answers this with everything there is to know, so nothing that was missed has to be asked for.
       const hello = { type: 'hello', protocolVersion: PROTOCOL_VERSION } as const
       send(role === 'remote' ? { ...hello, role, client: clientInfo.value } : { ...hello, role })
-      handlers.open?.()
-      console.log('WebSocket connected')
     }
 
-    socket.onmessage = (event: MessageEvent) => {
+    socket.onmessage = ({ data }: MessageEvent<string>) => {
       heard()
-      let data: MasterToClientMessage | undefined
-      try {
-        data = JSON.parse(event.data)
-      } catch {
-        console.warn('Received invalid websocket message')
-        return
-      }
-
-      if (!data || typeof data !== 'object' || !('type' in data)) return
-
-      switch (data.type) {
-        case 'snapshot':
-          handlers.snapshot?.(data)
-          break
-        case 'state-patch':
-          handlers.patch?.(data)
-          break
-        case 'catalogs':
-          handlers.catalogs?.(data)
-          break
-        case 'devices':
-          handlers.devices?.(data)
-          break
-        case 'device-update':
-          handlers.deviceUpdate?.(data)
-          break
-        case 'power-states':
-          handlers.powerStates?.(data)
-          break
-        case 'pairing-mode':
-          handlers.pairingMode?.(data)
-          break
-        case 'pair-prompt':
-          handlers.pairPrompt?.(data)
-          break
-        case 'pair-challenge':
-          handlers.pairChallenge?.(data)
-          break
-        case 'pair-closed':
-          handlers.pairClosed?.(data)
-          break
-        case 'enrollment-token':
-          handlers.enrollmentToken?.(data)
-          break
-        case 'error':
-          // The master closes the socket straight after a fatal error, so record
-          // it before `onclose` decides whether to come back.
-          if (FATAL_CODES.has(data.error.code)) {
-            fatalError.value = data.error
-            status.value = 'offline'
-            clearRetry()
-          }
-          handlers.error?.(data.error)
-          break
-        case 'action-state':
-          handlers.actionState?.(data.states)
-          break
-        case 'action-result':
-          handlers.actionResult?.(data)
-          break
-      }
+      const message: MasterToClientMessage = JSON.parse(data)
+      // The master closes the connection right after an error like this, and `closed` has to know why.
+      if (message.type === 'error' && isFinal(message.error)) fatalError.value = message.error
+      // A newer master may send messages this page doesn't know.
+      const handler = handlers[message.type] as MessageHandler<MessageType> | undefined
+      handler?.(message)
     }
 
+    // An error is always followed by this, and the browser logs what it was.
     socket.onclose = closed
-
-    socket.onerror = (error: Event) => {
-      handlers.socketError?.(error)
-      console.error('WebSocket error:', error)
-    }
   }
 
   const connect = () => {
@@ -288,31 +155,29 @@ const createWebSocket = () => {
 
   const disconnect = () => {
     stopped = true
-    clearRetry()
+    clearTimeout(retryTimer)
     ws.value?.close()
   }
 
-  const send = (data: ClientToMasterMessage) => {
-    if (ws.value && ws.value.readyState === 1) {
-      ws.value.send(JSON.stringify(data))
-    }
+  /** Returns whether it was sent: nothing is while the connection is down. */
+  const send = (message: ClientToMasterMessage): boolean => {
+    const open = ws.value?.readyState === WebSocket.OPEN
+    if (open) ws.value!.send(JSON.stringify(message))
+    return open
   }
 
-  const on = <T extends keyof WebSocketHandlers>(event: T, handler: NonNullable<WebSocketHandlers[T]>) => {
-    handlers[event] = handler
+  const on = <T extends MessageType>(type: T, handler: MessageHandler<T>) => {
+    Object.assign(handlers, { [type]: handler })
   }
 
-  if (typeof window !== 'undefined') {
-    // A phone that was asleep or off the network comes back to a dead socket.
-    // Both of these mean the backoff is now pointless, so collapse it.
-    window.addEventListener('online', retryNow)
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') retryNow()
-    })
-  }
+  // The network is back, or someone picked the phone up again: no need to wait for the next attempt.
+  window.addEventListener('online', retryNow)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) retryNow()
+  })
 
   return {
-    isConnected: readonly(isConnected),
+    isConnected,
     status: readonly(status),
     fatalError: readonly(fatalError),
     /** When anything last came from the master, in epoch ms. */
@@ -324,14 +189,13 @@ const createWebSocket = () => {
   }
 }
 
-let singleton: ReturnType<typeof createWebSocket> | null = null
+let singleton: ReturnType<typeof createWebSocket> | undefined
 
+/** The page's one connection to the master. It opens by itself on a page that needs it. */
 export const useWebSocket = () => {
   if (!singleton) {
     singleton = createWebSocket()
-    if (typeof window !== 'undefined' && roleForPath(window.location.pathname)) {
-      singleton.connect()
-    }
+    singleton.connect()
   }
   return singleton
 }

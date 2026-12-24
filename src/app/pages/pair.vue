@@ -4,8 +4,8 @@
 
     <template v-if="phase === 'idle'">
       <p class="subtitle">
-        Pairing as {{ role === 'editor' ? 'an editor' : 'a remote' }}. An editor has to start pairing on the Devices page of
-        another device.
+        Pairing as {{ role === 'editor' ? 'an editor' : 'a remote' }}. An editor has to start pairing on the Devices
+        page of another device.
       </p>
       <label class="field">
         <span class="label">Name for this device</span>
@@ -158,6 +158,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: var(--space-4);
+  box-sizing: border-box;
   min-height: 100vh;
   padding: var(--space-6);
   text-align: center;
@@ -175,13 +176,13 @@ onBeforeUnmount(() => {
 
 .warn {
   max-width: 30rem;
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: var(--text-sm);
 }
 
 .error {
   max-width: 30rem;
-  color: var(--color-danger);
+  color: var(--color-danger-text);
   font-size: 1.1rem;
 }
 

@@ -1,8 +1,19 @@
 {
   "name": "@macrotouch/plugin-sdk",
-  "version": "0.1.1",
-  "description": "Types and helpers for writing MacroTouch plugins",
-  "license": "GPL-3.0-or-later",
+  "version": "0.2.0",
+  "description": "Types, helpers and packing tool for MacroTouch plugins",
+  "keywords": [
+    "macrotouch",
+    "macrotouch-plugin",
+    "macro-pad",
+    "plugin",
+    "sdk"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "Kaden Keep",
+    "email": "macrotouch@kadenkeep.com"
+  },
   "homepage": "https://github.com/KadenK/macrotouch/blob/master/docs/plugins.md",
   "repository": {
     "type": "git",
@@ -14,6 +25,9 @@
   },
   "type": "module",
   "sideEffects": false,
+  "bin": {
+    "macrotouch-plugin": "./dist/cli.js"
+  },
   "main": "./dist/index.js",
   "types": "./dist/types/plugin-sdk/index.d.ts",
   "exports": {
@@ -24,8 +38,12 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public",
     "provenance": true

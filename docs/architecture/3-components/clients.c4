@@ -18,7 +18,7 @@ model {
 
     screens = ui 'ScreenEditor' {
       description 'Page for laying out screens and macros'
-      technology 'pages/home.vue'
+      technology 'pages/editor/index.vue'
     }
 
     macroEditor = ui 'MacroEditor' {
@@ -28,7 +28,7 @@ model {
 
     settings = ui 'SettingsPage' {
       description 'Page for app settings, including start on login, tray icon, and quit when closed'
-      technology 'pages/settings.vue'
+      technology 'pages/editor/settings.vue'
     }
 
     pair = ui 'PairPanel' {
@@ -43,7 +43,7 @@ model {
 
     pluginsPage = ui 'PluginsPage' {
       description 'Page for installing, enabling, configuring, and re-checking plugins, showing where each one can run'
-      technology 'pages/plugins.vue'
+      technology 'components/settings/plugins/PluginsSettings.vue'
     }
 
     faces = module 'MacroFaces' {
@@ -139,7 +139,7 @@ model {
     cell -[call]-> faces 'display(macro)'
   }
 
-  macrotouch.editor.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, commands, state-patch, catalogs, list-options, action-result, plugin-secrets, power-states, heartbeat, claim, pair-decision, resume-pairing, devices, update-device, revoke-device, create-enrollment-token' {
+  macrotouch.editor.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, state commands (upsert-macro, …), state-patch, save-status, catalogs, list-options, action-result, plugin-secrets, power-states, heartbeat, claim, pair-decision, resume-pairing, devices, update-device, revoke-device, create-enrollment-token' {
     technology 'WebSocket'
   }
   macrotouch.remote.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, pair-request, pair-answer, view-screen, macro-trigger, state-patch, action-state, power-states, client-info, heartbeat' {

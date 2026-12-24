@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { authorityCertificate, serverCertificate } from './x509'
 import { listAddresses } from './addresses'
+import { replaceFileSync } from '../../packages/shared/replace-file'
 
 /**
  * The certificates behind HTTPS and wss.
@@ -70,6 +71,9 @@ const validFor = (days: number) => ({
   notAfter: new Date(Date.now() + days * DAY),
 })
 
+/** Its time hasn't come: this computer's clock was ahead when it was made. */
+const isEarly = (cert: string) => Date.parse(new X509Certificate(cert).validFrom) > Date.now()
+
 const daysLeft = (cert: string) => (Date.parse(new X509Certificate(cert).validTo) - Date.now()) / DAY
 
 const hostName = () => {
@@ -89,6 +93,8 @@ const reachableAddresses = () =>
 export class TlsIdentity extends EventEmitter {
   private file: string
   private stored: Stored
+  /** The last write failed, so the file is behind. */
+  private unsaved = false
 
   constructor(
     dataRoot: string,
@@ -121,10 +127,14 @@ export class TlsIdentity extends EventEmitter {
   refresh(): void {
     const { stored } = this
     const wanted = this.names()
-    if (wanted.every((name) => stored.names.includes(name)) && daysLeft(stored.serverCert) > RENEW_DAYS) return
+    const current = daysLeft(stored.serverCert) > RENEW_DAYS && !isEarly(stored.serverCert)
+    if (current && wanted.every((name) => stored.names.includes(name))) {
+      if (this.unsaved) this.trySave()
+      return
+    }
     const names = [...new Set([...wanted, ...stored.names])].slice(0, MAX_NAMES)
     this.stored = { ...stored, names, serverCert: this.issue(stored, names) }
-    this.save()
+    this.trySave()
     this.emit('change')
   }
 
@@ -174,10 +184,21 @@ export class TlsIdentity extends EventEmitter {
     return undefined
   }
 
+  /** While running, the certificate in memory is good enough, and the next refresh tries again. */
+  private trySave() {
+    try {
+      this.save()
+      this.unsaved = false
+    } catch (error) {
+      if (!this.unsaved) console.error('[TLS] Could not save the certificate:', error)
+      this.unsaved = true
+    }
+  }
+
   private save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
     const temp = `${this.file}.${randomBytes(8).toString('hex')}.tmp`
     fs.writeFileSync(temp, JSON.stringify(this.stored, null, 2), { mode: 0o600 })
-    fs.renameSync(temp, this.file)
+    replaceFileSync(temp, this.file)
   }
 }

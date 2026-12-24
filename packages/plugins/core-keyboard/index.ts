@@ -1,4 +1,4 @@
-import { definePlugin } from '../../plugin-sdk'
+import { definePlugin } from '../../plugin-sdk/index'
 import keyCombo from './actions/keyCombo'
 import typeText from './actions/typeText'
 

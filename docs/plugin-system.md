@@ -1,6 +1,6 @@
 # Plugins
 
-A plugin adds actions to MacroTouch, and optionally new faces for the macros that use them. Everything in the action picker comes from a plugin: the built-in Keyboard, Media and System sets are plugins in `packages/plugins/core-*`, loaded the same way as yours.
+A plugin adds actions to MacroTouch, and optionally new faces for the macros that use them. Nearly everything in the action picker comes from a plugin: the built-in Keyboard, Media and System sets are plugins in `packages/plugins/core-*`, loaded the same way as yours.
 
 - [Using plugins](#using-plugins)
 - [Writing a plugin](#writing-a-plugin)
@@ -13,18 +13,20 @@ A plugin adds actions to MacroTouch, and optionally new faces for the macros tha
 - [Settings and secrets](#settings-and-secrets)
 - [Live state](#live-state)
 - [Faces](#faces)
+- [Icons](#icons)
+- [Power behaviors](#power-behaviors)
 - [Reference](#reference)
 
 ## Using plugins
 
-Everything is in **Settings → Plugins**, on the computer running MacroTouch (the master). Other devices can't install or change plugins.
+Everything is in **Settings → Plugins**, in any paired editor. Remotes can't install or change plugins.
 
 - **Install:** "Install from folder" (a plugin's folder) or "Install from file" (a `.mtplugin.json`). The plugin is copied to every action server.
 - **Update:** install the new version the same way. You're asked to confirm the version change; settings and secrets are kept.
 - **Enable / disable:** the toggle on its row. A disabled plugin stops running on every action server, but keeps its settings and secrets.
 - **Remove:** deletes the plugin, its settings, and its secrets and data on every action server. Macros that used it stay, with a red badge in the editor saying why they can't run; reinstalling the plugin brings them back.
 - **Configure:** the plugin's settings, its secrets, and **Test connection** if the plugin has one. Settings save as you change them; a secret saves with its Save button or Enter.
-- **Status:** the badge next to each plugin's name is the worst status across your action servers: Ready, Not ready, Needs setup, Missing dependency, Not supported, Error, or Disabled. Any problem is spelled out under it.
+- **Status:** the badge next to each plugin's name is the worst status across your action servers: Ready, Not ready, Needs setup, Missing dependency, Not supported, Error, or Disabled. Any problem is spelled out under it, a `ui.mjs` that failed to load included.
 
 > Plugins run with full access to every computer they're installed on. Only install plugins you trust.
 
@@ -41,7 +43,7 @@ my-plugin/
 
 That is what gets installed. For how to lay out the source it's built from (`actions/`, `utils/`, `faces/`, `settings/`, `layouts/`), see [Organize the source](plugins.md#organize-the-source).
 
-Pack it into one file to share with `node scripts/pack-plugin.mjs my-plugin [output]` (default `<id>-<version>.mtplugin.json`), or install the folder directly. Files and folders starting with `.`, and `node_modules`, are left out, so **bundle any dependencies** into `server.mjs` / `ui.mjs` (e.g. with esbuild). A package can have at most 500 files and 20 MiB.
+Pack it into one file to share with `pnpm macrotouch-plugin pack [folder] [output]` (default `<id>-<version>.mtplugin.json`), or install the folder directly. `pnpm macrotouch-plugin check [folder]` only says whether MacroTouch would install it. Both come with the SDK. Files and folders starting with `.`, and `node_modules`, are left out, so **bundle any dependencies** into `server.mjs` / `ui.mjs` (e.g. with esbuild). A package can have at most 500 files and 20 MiB.
 
 ### A minimal plugin
 
@@ -78,7 +80,7 @@ export default {
 
 Install the folder, and "Say hello" appears in the action picker under **Hello**. Its full id is `hello/greet`.
 
-The type definitions are in the `@macrotouch/plugin-sdk` package (source: `packages/plugin-sdk/index.ts`); `definePlugin()` and `defineAction()` there only add types, so a plain object works too. Install it with `pnpm add -D @macrotouch/plugin-sdk`.
+The type definitions are in the `@macrotouch/plugin-sdk` package (source: `packages/plugin-sdk/index.ts`); `definePlugin()` and `defineAction()` there only add types, so a plain object works too. That file also lists every type and helper there is, by subject. Install it with `pnpm add -D @macrotouch/plugin-sdk`. Two complete plugins to copy from are in [`examples`](../examples/README.md).
 
 ### The manifest
 
@@ -89,13 +91,13 @@ The `macrotouch` key of `package.json`. `name` and `version` are required at the
 | `id` | Required. Lowercase letters, digits and `-`. Prefixes every action id (`<id>/<action>`). Can't start with `core-`. Changing it makes it a different plugin. |
 | `label` | Required. Shown in the action picker and Settings. |
 | `apiVersion` | Required. `1`. |
-| `icon` | An [Iconify](https://icon-sets.iconify.design/) name, e.g. `ic:baseline-home`. |
-| `server` | The actions file. Default `server.mjs`. |
+| `icon` | An icon name, e.g. `ic:baseline-home`, see [Icons](#icons). |
+| `server` | The actions file. Default `server.mjs`. A plugin with a `ui` can do without one, see [Plugin faces](#plugin-faces). |
 | `ui` | The file with your custom elements (faces, controls, layouts), if any. |
 | `platforms` | `["linux", "darwin", "win32"]`, or a subset. Omitted: all. |
 | `settings` | See [Settings and secrets](#settings-and-secrets). |
 | `checks`, `requires`, `ready` | See [Checks](#checks-when-an-action-can-run). |
-| `actions` | Per-action `requires`, `ready` and `platforms`, keyed by action id, so they're checked without loading your code. |
+| `actions` | Per action, keyed by its id: `requires`, `ready` and `platforms`, so they're checked without loading your code. `group`, `description`, `icon` and `face` can be here too, in place of in the action. |
 | `faces` | See [Faces](#faces). |
 | `powerBehaviors` | See [Power behaviors](#power-behaviors). |
 
@@ -106,7 +108,7 @@ The `macrotouch` key of `package.json`. `name` and `version` are required at the
 | Field | |
 |---|---|
 | `actions` | Required. The actions, see below. |
-| `activate(ctx)` | Optional. Called once the plugin passes its checks; open connections here. Return `{ dispose() }` to clean up. |
+| `activate(ctx)` | Optional. Called once the plugin passes its checks; open connections here. Return `{ dispose() }` to clean up. See [Lifecycle](#lifecycle-and-time-limits). |
 | `onSettingsChanged(ctx)` | Optional. Called after a setting or secret changes (`ctx` is already updated). Without it, the plugin is disposed and activated again. |
 | `test(ctx)` | Optional. Adds **Test connection**, see [Connection test](#connection-test). |
 | `check(ctx)` / `isReady(ctx)` | Optional. Plugin-wide checks in code, see [Checks](#checks-when-an-action-can-run). |
@@ -122,8 +124,29 @@ Every function gets `ctx`:
 | `log.log/warn/error` | Logs to the action server's output, prefixed with your id. Secret values are blanked out. |
 | `exec(command)` | Runs a command line in the default shell. Resolves with its output; rejects on a non-zero exit, with `stdout`/`stderr` on the error. |
 | `spawn(program, args)` | Runs a program without a shell, so arguments are passed as-is. Resolves with its output. |
+| `signal` | In `execute`: an `AbortSignal` that fires when the run is out of time, or MacroTouch quits. Pass it to `fetch` and the like. |
+| `runSteps(key)` | In `execute`: runs the steps in a setting, see [Running steps](#running-steps). |
 
-Commands started with `ctx.exec`/`ctx.spawn` during a run are killed if the run is cancelled or times out. Prefer `ctx` over your own `child_process` calls for that reason.
+### Lifecycle and time limits
+
+A plugin is loaded on each action server when it is enabled, installed or updated, and when the action server starts:
+
+1. Its `platforms`, `requires` and `check(ctx)` run. When they pass, `activate` is called, whether or not the plugin is ready: `ready` and `isReady` only decide if its actions can run.
+2. A changed setting or secret calls `onSettingsChanged`, or else `dispose` and `activate`.
+3. Disabling, updating or removing the plugin calls `dispose`, and so does quitting.
+
+**Don't throw from `activate` because a service is down.** That is shown as an error in the plugin. An app that isn't running yet, or a missing token, is normal at this point: report it in `isReady` or a `ready` check, and connect, and reconnect, in the background.
+
+| | Limit |
+|---|---|
+| `execute` | 30 seconds |
+| `activate` | 30 seconds |
+| `dispose`, `onSettingsChanged` | 10 seconds |
+| `test` | 15 seconds |
+| `options` | 10 seconds |
+| `check`, `isReady`, `get` | 5 seconds |
+
+What runs over is treated as failed. When a run is out of time, or MacroTouch quits, commands started with its `ctx.exec` and `ctx.spawn` are killed and `ctx.signal` fires; other code can't be stopped from outside, so hand `ctx.signal` to whatever waits. The action server runs every plugin in one process: a loop that never yields holds up all of them.
 
 ## Actions
 
@@ -143,7 +166,7 @@ Commands started with `ctx.exec`/`ctx.spawn` during a run are killed if the run 
 
 - **`settings`** are what the user sets for each macro, see [Action settings](#action-settings). The values arrive as `parameters` (`parameters.level`).
 - **`layout`**: how the macro editor arranges them, see [Layouts](#layouts).
-- **`execute(parameters, ctx)`** runs the action. A thrown error is shown to the user, so make its message readable. Whatever it returns is its output, which an If step after it in a Multi-Step macro can check: return a string, number or boolean if there is something worth checking. A run that takes over 30 seconds is stopped.
+- **`execute(parameters, ctx)`** runs the action. A thrown error is shown to the user, so make its message readable. Whatever it returns is its output, which an If step after it in a Multi-Step macro can check: return a string, number or boolean if there is something worth checking. It has [30 seconds](#lifecycle-and-time-limits).
 - **Per-OS code:** instead of `execute`, give `impl: { linux: fn, darwin: fn, win32: fn }`. An OS with no entry shows the action as "Not supported" there.
 - **`platforms`**: limit one action to some OSes, like the plugin-level field.
 - **`face`**: which face draws its macros, see [Faces](#faces).
@@ -151,7 +174,7 @@ Commands started with `ctx.exec`/`ctx.spawn` during a run are killed if the run 
 
 ### Action settings
 
-Each setting has a `key`, a `label` and a `type`, which picks the control:
+Each setting has a `key`, a `label` and a `type`, which picks the control (or an `element`, for a control of your own):
 
 | `type` | Control | Value |
 |---|---|---|
@@ -286,7 +309,7 @@ Whatever has no slot goes under the layout, so a setting is never out of reach.
 }
 ```
 
-It resolves when the steps have run and rejects with the error of the one that failed. It takes the setting's key rather than steps, runs what the user saved in the macro, and only works while `execute` is running, so its time counts toward the 30 seconds. An action with a `steps` setting can't be a step itself.
+It resolves when the steps have run and rejects with the error of the one that failed. It takes the setting's key rather than steps, runs what the user saved in the macro, and has to be called while `execute` is running. Waiting for it counts toward the 30 seconds, but the steps don't: they go on after the action has returned. An action with a `steps` setting can't be a step itself. One setting holds at most 500 steps, nested ones included, 10 deep, and a delay is at most 24 hours.
 
 ## Checks: when an action can run
 
@@ -308,7 +331,7 @@ Declare checks in the manifest, so they're evaluated without loading your code (
     "steam-installed": {
       "anyOf": [
         { "type": "command", "name": "steam" },
-        { "type": "dir", "path": { "linux": "${home}/.steam/steam", "darwin": "/Applications/Steam.app" } }
+        { "type": "dir", "path": { "linux": "${home}/.steam/steam", "darwin": "/Applications/Steam.app", "win32": "${env:ProgramFiles(x86)}/Steam" } }
       ],
       "message": "Steam is not installed",
       "hint": "Install Steam from store.steampowered.com"
@@ -327,18 +350,18 @@ Declare checks in the manifest, so they're evaluated without loading your code (
 
 | `type` | Passes when |
 |---|---|
-| `command` (`name`) | The program is on the PATH. With `args`, it's run and must exit with `exitCode` (default 0); `outputMatches` is a regex its output must match. |
-| `file` / `dir` (`path`) | The path exists. |
+| `command` (`name`) | The program is on the PATH. With `args`, `exitCode` or `outputMatches`, it's also run: it must exit with `exitCode` (default 0), and what it prints to stdout must match the regex `outputMatches`. |
+| `file` / `dir` (`path`) | A file, or a folder, is at the path. |
 | `process` (`name`) | A process with that name is running. |
-| `env` (`name`) | The environment variable is set. |
+| `env` (`name`) | The environment variable is set and not empty. |
 | `registry` (`key`, `value`) | The Windows registry key (or value) exists. Passes on other OSes. |
-| `http` (`url`, `status`, `timeoutMs`) | The URL answers (with that status). |
+| `http` (`url`, `status`, `timeoutMs`) | The URL answers with that status, or any 2xx without one, within `timeoutMs` (default 2000). |
 | `setting` (`key`) | The setting or secret has a value. Fails as **Needs setup**. |
 
 Combine with `anyOf`, `allOf` and `not`. Every check takes `message` and `hint`, shown when it fails.
 
-- **Per-OS values:** any `name` or `path` can be `{ "linux": ..., "darwin": ..., "win32": ..., "default": ... }`. A check with no entry for the current OS passes. A list of names or paths passes if any one does.
-- **Variables:** `${home}`, `${env:NAME}`, `${platform}`, `${arch}`, `${dataDir}`, `${setting:KEY}`.
+- **Per-OS values:** any `name` or `path` can be `{ "linux": ..., "darwin": ..., "win32": ..., "default": ... }`. A check with no entry for the current OS passes, and so does an `anyOf` with one in it. A list of names or paths passes if any one does.
+- **Variables:** `${home}`, `${env:NAME}`, `${platform}`, `${arch}`, `${dataDir}`, `${setting:KEY}`. A leading `~` is the home folder.
 - **In code:** when a template can't express it, add `check(ctx)` (like `requires`) or `isReady(ctx)` (like `ready`) to the module or an action. Return `{ status: 'available' }`, or `{ status: 'not-ready', message, hint }`; `@macrotouch/plugin-sdk` has `ok()`, `notReady()` and `missing()` helpers.
 
 ## Settings and secrets
@@ -353,9 +376,10 @@ Combine with `anyOf`, `allOf` and `not`. Every check takes `message` and `hint`,
 ```
 
 - `type` is `string`, `number`, `boolean` or `enum`. They appear in Settings → Plugins → Configure.
-- **Settings** are the same on every action server, and arrive as `ctx.settings`. They're stored in MacroTouch's state, which every paired device can see, so never put anything sensitive in one.
-- **Secrets** (`"secret": true`) are stored only on each action server, in a file only its user can read, and arrive as `ctx.secrets`. The editor never sees a saved value back, only its length and, for 12 characters or more, its last 3. They're blanked out of your logs and error messages.
-- To make a setting mandatory, add a `setting` check as above; the plugin then shows **Needs setup** until it's filled in. (`"required": true` on the field is only a hint.)
+- **Settings** are the same on every action server, and arrive as `ctx.settings`. They're stored in MacroTouch's state, which every paired device receives and every backup includes, so never put anything sensitive in one.
+- **Secrets** (`"secret": true`) are stored on each action server, in a file only its user can read, and arrive as `ctx.secrets`. For an action server that is offline, the master keeps a new value in such a file until it connects. The editor never sees a saved value back, only its length and, for 12 characters or more, its last 3. They're blanked out of your logs and error messages.
+- To make a setting mandatory, add a `setting` check as above; the plugin then shows **Needs setup** until it's filled in. (`"required": true` only marks the field in the form.)
+- A setting has no default in the manifest, so cope with a missing one: `ctx.settings.units ?? 'metric'`. A number field the user empties arrives as `null`.
 
 ### Connection test
 
@@ -467,12 +491,14 @@ A plugin can be nothing but faces (a `ui` and no server entry): a face pack. One
 
 | Property | |
 |---|---|
-| `macro` | The macro: `name`, `icon`, `iconColor`, `backgroundColor` (`{ r, g, b, a }`), `stateAppearance`, and `faceSettings` (your face settings' values, by id). |
+| `macro` | The macro: `name`, `icon`, `iconColor`, `backgroundColor` (`{ r, g, b, a }`), `stateAppearance`, and `faceSettings` (your face settings' values, by id). Not the action's settings: a remote doesn't get them, so show what the user should see through `entry`. |
 | `entry` | The latest live reading, `{ value, appearance }`, on a device. In the editor, the action's `preview` reading, else absent: draw a placeholder. |
 | `mode` | `'interact'` on a device, `'edit'` in the editor (don't run anything when tapped there). |
 | `showLabel` | Whether to draw the macro's name. |
 
-To run the action, dispatch `trigger`: `this.dispatchEvent(new CustomEvent('trigger', { detail: value }))`. `detail` is optional and reaches `execute` as `parameters.value` (e.g. a dial's 0–1 position).
+In TypeScript, `implements FaceElementProps` checks them. The other elements have a type too: `FaceSettingElementProps`, `ActionSettingElementProps`, `LayoutElementProps` and `PowerBehaviorElementProps`.
+
+To run the action, dispatch `trigger`: `this.dispatchEvent(new CustomEvent('trigger', { detail: value }))`. `detail` is optional and reaches `execute` as `parameters.value` (e.g. a dial's 0–1 position). Give a part the user drags `role="slider"`, so that dragging it doesn't also swipe to another screen.
 
 The element is sized to fill the cell (`display: block`, full width and height). Do your layout inside its shadow root rather than on `:host`, which the app's own styles override.
 
@@ -538,10 +564,18 @@ customElements.define('hello-digits', HelloDigits)
 
 ### Matching the app
 
-- The app's theme is CSS variables, which reach inside a shadow root: `var(--color-surface)`, `var(--color-text-strong)`, `var(--font-sans)`, `var(--radius-md)` and the rest of `app/assets/css/theme.css`. Using them follows light and dark mode.
-- `<mt-icon name="ic:baseline-home">` draws an icon from the app's icon sets.
+- The app's theme is CSS variables, which reach inside a shadow root: `var(--color-surface)`, `var(--color-text-strong)`, `var(--font-sans)`, `var(--radius-md)` and the rest of [`theme.css`](../src/app/assets/css/theme.css). Using them follows light and dark mode.
+- `<mt-icon name="ic:baseline-home">` draws an [icon](#icons).
 - `<mt-macro-face>` draws the standard icon face (set its `macro` and `showLabel` properties), for a face that's "the normal button, plus something".
 - If a face's plugin isn't loaded yet, or was removed, the macro is drawn with the standard face for its live state until it is.
+
+### Without a touchscreen
+
+A macro can be reached with Tab on a remote, and is read out by its name and reading. Enter or Space sends your face a `click`, so one that listens for clicks needs nothing more. One with a value to set needs its own keys, on an element inside it with `role="slider"`, `tabindex="0"`, a label and `aria-valuenow`. The role also keeps a drag on it from changing screens.
+
+## Icons
+
+Icons are named as on [Iconify](https://icon-sets.iconify.design/), `<set>:<name>`. The sets in the icon picker come with MacroTouch and work without internet: `ic` (Material Icons), `material-symbols`, `simple-icons` (brands), `game-icons`, `codicon` and `file-icons`. Any other set works too, but each device fetches those icons from `api.iconify.design`, so a device without internet shows nothing. Keep to the included sets, or draw your own SVG in a face.
 
 ## Power behaviors
 
@@ -554,7 +588,7 @@ A web remote can react when the computer it follows turns its screen off, sleeps
 ]
 ```
 
-The element is on the page for as long as the behavior applies: start in `connectedCallback` and undo it in `disconnectedCallback`. It gets `state`, `prevState` (undefined at first) and `settings` (the values by key) as properties, just after it is connected. With `"mode": "change"` it is added anew on every change, `active` included. It sits in a layer over the whole screen that ignores taps, so set `pointer-events: auto` on anything that needs them.
+The element is on the page for as long as the behavior applies: start in `connectedCallback` and undo it in `disconnectedCallback`. It gets `state`, `prevState` (undefined at first) and `settings` (the values by key) as properties, just after it is connected and again when they change. With `"mode": "change"` it is added anew on every change, `active` included. It sits in a layer over the whole screen that ignores taps, so set `pointer-events: auto` on anything that needs them.
 
 The other fields are the same as for [any client's behaviors](power-states.md#writing-your-own-client).
 
@@ -570,9 +604,11 @@ In MacroTouch's data folder (`~/.macroTouch` by default):
 | `state.json` → `plugins` | Installed plugins, whether enabled, and their non-secret settings. |
 | `plugin-cache/<id>/<sha256>/` | The unpacked plugin, on each action server. |
 | `plugin-secrets/<id>.json` | Secrets, on each action server (readable only by its user). |
+| `pending-secrets.json` | On the master: new secrets for action servers that are offline, until they connect. |
 | `plugin-data/<id>/` | `ctx.dataDir`, on each action server. |
+| `plugins/<folder>/` | Plugins you copied there by hand, for that computer alone, see [Without installing it](plugins.md#without-installing-it). |
 
-Removing a plugin deletes all of these. An action server that was offline at the time cleans up when it next connects.
+Removing an installed plugin deletes all of these but the last. An action server that was offline at the time cleans up when it next connects.
 
 ### Built-in plugins
 
@@ -584,10 +620,10 @@ For working on MacroTouch itself; a plugin never sends these.
 
 | Message | From → to | |
 |---|---|---|
-| `install-plugin` | Editor on the master's computer → master | The package's files. Answered with `action-result`. |
-| `update-plugin` / `delete-plugin` | Editor on the master's computer → master | Enable/disable, settings; remove. |
+| `install-plugin` | Editor → master | The package's files. Answered with `action-result`. |
+| `update-plugin` / `delete-plugin` | Editor → master | Enable/disable, settings; remove. |
 | `plugin-sync` | Master → action server | The enabled plugins (with files the action server lacks) and the disabled ones. Anything in neither is removed. |
-| `plugin-secrets` | Editor on the master's computer → master → action servers | Writes secrets. The master passes it on without storing it. |
+| `plugin-secrets` | Editor → master → action servers | Writes secrets. Answered by the action server with `action-result`; the master keeps the values only until then. |
 | `list-options` / `test-plugin` | Editor → master → one action server | Dynamic options; a connection test. Answered with `action-result`. |
 | `read-state` | Master → action server | Reads a live state once, for an If step. Answered with `action-result`. |
 | `run-steps` / `steps-result` | Action server → master → action server | `ctx.runSteps(key)`: names the running action and the setting. The master runs the steps saved in the macro. |

@@ -1,43 +1,30 @@
-import { ActionType, defineAction, type Parameters, type PluginOS } from '../../../plugin-sdk'
-import { openUrlWithSystem } from '../utils/opener'
+import { setTimeout as wait } from 'node:timers/promises'
+import { ActionType, defineAction, type Parameters, type PluginOS } from '../../../plugin-sdk/index'
+import { openWithSystem } from '../utils/opener'
 
-// A port is not a scheme.
-const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d)/i
-// Keeps tabs in order.
-const LAUNCH_GAP_MS = 300
-
-/** Only http and https allowed. */
-function normalizeUrl(raw: string): string {
-  const withScheme = HAS_SCHEME.test(raw) ? raw : `https://${raw.replace(/^\/\//, '')}`
-  let url: URL
-  try {
-    url = new URL(withScheme)
-  } catch {
-    throw new Error(`Not a valid URL: ${raw}`)
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:')
-    throw new Error(`Only http and https URLs can be opened: ${raw}`)
-  return url.href
+/** The address to open for what someone typed, where `https://` may be left out. */
+function webAddress(typed: string): string {
+  // In "localhost:3000" the colon comes before a port, not after a scheme.
+  const hasScheme = /^[a-z][a-z\d+.-]*:(?!\d)/i.test(typed)
+  const address = hasScheme ? typed : `https://${typed.replace(/^\/+/, '')}`
+  if (!URL.canParse(address)) throw new Error(`${typed} is not a web address`)
+  const { protocol, href } = new URL(address)
+  // Anything else could start a program instead of the browser.
+  if (!['http:', 'https:'].includes(protocol)) throw new Error(`${typed} does not start with http:// or https://`)
+  return href
 }
-
-/** Comma separated; all checked first. */
-function parseWebUrls(parameters: Parameters): string[] {
-  const raw = typeof parameters?.url === 'string' ? parameters.url : ''
-  const entries = raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-  if (!entries.length) throw new Error('Missing URL')
-  return entries.map(normalizeUrl)
-}
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const run = (platform: PluginOS) => async (parameters: Parameters) => {
-  const urls = parseWebUrls(parameters)
-  for (const [index, url] of urls.entries()) {
-    if (index > 0) await pause(LAUNCH_GAP_MS)
-    await openUrlWithSystem(url, platform)
+  const url = parameters?.url
+  const typed = typeof url === 'string' ? url.split(',').flatMap((part) => part.trim() || []) : []
+  if (!typed.length) throw new Error('No URL is set')
+  // All of them before the first is opened, so a typo doesn't leave half of them open.
+  const [first, ...others] = typed.map(webAddress)
+  await openWithSystem('url', first!, platform)
+  for (const address of others) {
+    // A browser that gets them all at once can open the tabs in another order.
+    await wait(300)
+    await openWithSystem('url', address, platform)
   }
 }
 
