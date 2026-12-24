@@ -35,7 +35,7 @@ const module = (body: string) => ({ 'server.mjs': `export default { ${body} }` }
 const events: string[] = ((globalThis as Record<string, unknown>).testEvents = [])
 
 test('installs, runs, disables and removes a plugin', async (t) => {
-  const data = await tempDir(t)
+  const data = await tempDir()
   const host = await startHost(t, data)
   const files = pluginFiles(
     { id: 'hello' },
@@ -55,7 +55,7 @@ test('installs, runs, disables and removes a plugin', async (t) => {
 })
 
 test('a plugin with only a UI is installed, with no actions', async (t) => {
-  const host = await startHost(t, await tempDir(t))
+  const host = await startHost(t, await tempDir())
   const face = { id: 'dial', label: 'Dial', element: 'pack-dial', accepts: ['range'] }
   const files = pluginFiles({ id: 'pack', ui: 'ui.mjs', faces: [face] }, { 'ui.mjs': '' })
   await host.sync([entry('pack', files)])
@@ -64,7 +64,7 @@ test('a plugin with only a UI is installed, with no actions', async (t) => {
 })
 
 test("a plugin copied into the data folder is not the master's to remove", async (t) => {
-  const data = await tempDir(t)
+  const data = await tempDir()
   const folder = path.join(data, 'plugins/folder-name')
   await mkdir(path.join(data, 'plugin-secrets'), { recursive: true })
   await mkdir(path.join(data, 'plugin-data/copied'), { recursive: true })
@@ -86,7 +86,7 @@ test("a plugin copied into the data folder is not the master's to remove", async
 
 test('a plugin starts once, with its settings, and is told only of later changes', async (t) => {
   events.length = 0
-  const host = await startHost(t, await tempDir(t))
+  const host = await startHost(t, await tempDir())
   const log = (what: string) => `globalThis.testEvents.push(${what})`
   const files = pluginFiles(
     { id: 'life' },
@@ -109,7 +109,7 @@ test('a plugin starts once, with its settings, and is told only of later changes
 })
 
 test('says what is wrong with a plugin that cannot load', async (t) => {
-  const host = await startHost(t, await tempDir(t))
+  const host = await startHost(t, await tempDir())
   const message = async (manifest: object, files: Record<string, string>) => {
     await host.sync([entry('broken', pluginFiles({ id: 'broken', ...manifest }, files))])
     return group(host, 'broken')?.availability
@@ -124,7 +124,7 @@ test('says what is wrong with a plugin that cannot load', async (t) => {
 })
 
 test('results that are not JSON, errors and secrets do not leave the action server', async (t) => {
-  const host = await startHost(t, await tempDir(t))
+  const host = await startHost(t, await tempDir())
   const files = pluginFiles(
     { id: 'odd' },
     module(`actions: [
@@ -145,7 +145,7 @@ test('results that are not JSON, errors and secrets do not leave the action serv
 })
 
 test('a subscription that was stopped, or reports nonsense, does not leave a wrong reading', async (t) => {
-  const host = await startHost(t, await tempDir(t))
+  const host = await startHost(t, await tempDir())
   const files = pluginFiles(
     { id: 'push' },
     module(`actions: [{ id: 'a', label: 'A', execute() {}, states: [{ kind: 'text',
@@ -167,7 +167,7 @@ test('a subscription that was stopped, or reports nonsense, does not leave a wro
 })
 
 test('what is wrong with an action is said, and the manifest cannot replace its code', async (t) => {
-  const host = await startHost(t, await tempDir(t))
+  const host = await startHost(t, await tempDir())
   const files = pluginFiles(
     { id: 'odd', actions: { run: { group: 'Mine', execute: 'nonsense', id: 'other' } } },
     module(`actions: [

@@ -97,7 +97,7 @@ test('secrets set while a computer is offline reach it when it is back', async (
   const server = await startServer(t)
   const cookie = await server.claim()
   const { client } = await server.editor(cookie)
-  const folder = await tempDir(t)
+  const folder = await tempDir()
   const seen = (what: string, text: string) =>
     client.waitFor(what, (message) => message.type === 'catalogs' && JSON.stringify(message.catalogs).includes(text))
   await seen('local catalog', 'core-system')
@@ -107,7 +107,7 @@ test('secrets set while a computer is offline reach it when it is back', async (
   await client.waitFor('second computer', (message) => message.nodes?.length === 2)
 
   // Its files copied to a third computer, except for what it proves itself with.
-  const copy = await tempDir(t)
+  const copy = await tempDir()
   await writeFile(path.join(copy, 'node-id'), await readFile(path.join(folder, 'node-id')))
   client.messages.length = 0
   client.send({ type: 'create-enrollment-token' })

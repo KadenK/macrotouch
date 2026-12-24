@@ -2,16 +2,20 @@ import { createHash } from 'node:crypto'
 import { cp, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { TestContext } from 'node:test'
+import { after } from 'node:test'
 import { build } from 'esbuild'
 import { canonicalPluginPayload, type PluginFiles } from '../../packages/shared/types/plugin'
 
 export const root = path.resolve(import.meta.dirname, '../..')
 
-/** An empty folder, deleted when the test ends. */
-export async function tempDir(t: TestContext) {
+const tempDirs: string[] = []
+// Not when each test ends: `t.after` runs in the order it was called, so that is before the test's servers have stopped.
+after(() => Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))))
+
+/** An empty folder, deleted after the last test in the file. */
+export async function tempDir() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'macrotouch-test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  tempDirs.push(dir)
   return dir
 }
 
@@ -31,8 +35,8 @@ export function pluginFiles(
 export const hashOf = (files: PluginFiles) => createHash('sha256').update(canonicalPluginPayload(files)).digest('hex')
 
 /** Builds an example the way its own `pnpm build` does, in a temporary copy, with the SDK from this repository. */
-export async function buildExample(t: TestContext, name: string) {
-  const folder = path.join(await tempDir(t), name)
+export async function buildExample(name: string) {
+  const folder = path.join(await tempDir(), name)
   await cp(path.join(root, 'examples', name), folder, {
     recursive: true,
     filter: (source) => !source.includes('node_modules'),

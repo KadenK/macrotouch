@@ -10,8 +10,8 @@ import { tempDir } from './helpers/plugins'
 const color = { r: 0, g: 0, b: 0 }
 const screen = createMacroScreen('Home', { rows: 2, columns: 2 }, color, color, color)
 
-test('an unreadable state is kept, and the copy from the last start takes its place', async (t) => {
-  const data = await tempDir(t)
+test('an unreadable state is kept, and the copy from the last start takes its place', async () => {
+  const data = await tempDir()
   const file = path.join(data, 'state.json')
   const first = new StateFile(data)
   const state = first.load()
@@ -34,8 +34,8 @@ test('an unreadable state is kept, and the copy from the last start takes its pl
   assert.ok((await readdir(data)).some((name) => name.startsWith('state.json.corrupt-')))
 })
 
-test('the copy is only replaced by a state that can be used, and going without one loses nothing', async (t) => {
-  const data = await tempDir(t)
+test('the copy is only replaced by a state that can be used, and going without one loses nothing', async () => {
+  const data = await tempDir()
   const file = path.join(data, 'state.json')
   const good = JSON.stringify({ macros: {}, screens: { [screen.id]: screen } })
   await writeFile(`${file}.bak`, good)
@@ -60,7 +60,7 @@ test('an install from before the data folder moved stays where it is', async (t)
       if (value === undefined) Reflect.deleteProperty(process.env, name)
       else process.env[name] = value
   })
-  const xdg = await tempDir(t)
+  const xdg = await tempDir()
   delete process.env.MACROTOUCH_DATA_DIR
   process.env.XDG_DATA_HOME = xdg
   assert.equal(resolveDataRoot(), path.join(xdg, 'macrotouch'))
