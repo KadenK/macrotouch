@@ -1,6 +1,7 @@
 import type { OSPlatform } from '../platform';
 import { type ActionStateInfo, type ActionStateKind } from './action';
 import type { Color } from './common';
+import { type PowerBehaviorInfo } from './power';
 /**
  * Plugins: packages of actions (and macro faces) for one product or
  * area. Guide: `docs/plugin-system.md`.
@@ -137,6 +138,8 @@ export interface PluginManifest {
     ready?: CheckRef[];
     /** Faces shipped in `ui`. */
     faces?: PluginFaceManifest[];
+    /** Power behaviors shipped in `ui`, for web remotes. */
+    powerBehaviors?: PluginPowerBehaviorManifest[];
     /** Keyed by the action's short id (without the plugin prefix). */
     actions?: Record<string, PluginActionManifest>;
 }
@@ -203,6 +206,8 @@ export interface InstalledPlugin {
     uiUrl?: string;
     /** Faces the plugin's `ui.mjs` defines. */
     faces?: PluginFaceManifest[];
+    /** Power behaviors the plugin's `ui.mjs` defines. */
+    powerBehaviors?: PluginPowerBehaviorManifest[];
     /** Epoch ms. */
     installedAt: number;
 }
@@ -399,6 +404,17 @@ export interface PluginFaceManifest {
 }
 /** Checks a face manifest's shape (it comes from an uploaded package). */
 export declare function isFaceManifest(value: unknown): value is PluginFaceManifest;
+/** Something a plugin lets a web remote do when the computer it follows changes state. */
+export interface PluginPowerBehaviorManifest extends PowerBehaviorInfo {
+    /**
+     * The custom element tag `ui.mjs` defines. It is on the page while the
+     * behavior applies, so it starts in `connectedCallback` and is undone in
+     * `disconnectedCallback`. It gets `state` and `settings` as properties.
+     */
+    element: string;
+}
+/** Checks a power behavior manifest's shape (it comes from an uploaded package). */
+export declare function isPluginPowerBehaviorManifest(value: unknown): value is PluginPowerBehaviorManifest;
 /** One choice of an action setting, listed by the action or supplied by the plugin at runtime (`list-options`). */
 export interface ActionOption {
     value: string;

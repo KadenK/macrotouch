@@ -55,6 +55,10 @@ The web apps run on the Nuxt dev port `4321`. The master server is a separate pr
 - `pnpm typecheck:protocol` - typecheck `packages/` and the servers with no Nuxt context.
 - `pnpm build:sdk` - build the plugin SDK (`packages/plugin-sdk/dist/`).
 
+## Power States
+
+A remote can follow a computer and turn its screen off when that computer sleeps or turns its own display off. See [`docs/power-states.md`](docs/power-states.md), which also covers kiosk displays and writing your own client.
+
 ## Desktop Packaging
 
 `pnpm dist` uses `electron-builder` and writes artifacts to `.out/electron/`.

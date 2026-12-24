@@ -41,6 +41,10 @@ export interface StandardActionSetting extends ActionSettingBase {
      * state's `defaultIcon` or `defaultIcons` come first.
      */
     optionIcons?: Record<string, string>;
+    /** `string` only: a box for several lines, such as a script. */
+    multiline?: boolean;
+    /** `multiline` only: fixed text shown at the top of the box, e.g. the variables a script is given. Not part of the value. */
+    prefix?: string;
     /** `number` only. */
     min?: number;
     max?: number;

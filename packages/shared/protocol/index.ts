@@ -53,6 +53,7 @@ import type {
   RevokeDevice,
   UpdateDevice,
 } from './pairing'
+import type { ClientInfoUpdate, Heartbeat, PowerStateReport, PowerStatesMessage } from './power'
 import type { StatePatch } from './sync'
 import type { InstallPlugin, ListOptions, PluginSecrets, PluginSync, TestPlugin } from './plugins'
 
@@ -65,6 +66,7 @@ export * from './actions'
 export * from './lifecycle'
 export * from './pairing'
 export * from './plugins'
+export * from './power'
 
 /**
  * Messages are grouped by direction, not pooled into one union.
@@ -80,6 +82,7 @@ export type ClientToMasterMessage =
   | StateCommand
   | MacroTrigger
   | ViewScreen
+  | ClientInfoUpdate
   | Claim
   | PairRequest
   | PairAnswer
@@ -102,6 +105,8 @@ export type MasterToClientMessage =
   | StatePatch
   | ActionResult
   | ActionStateMessage
+  | PowerStatesMessage
+  | Heartbeat
   | Claimed
   | PairPending
   | PairPrompt
@@ -116,7 +121,8 @@ export type MasterToClientMessage =
   | ProtocolErrorMessage
 
 /** Action Server to master. `enroll` is pre-auth. */
-export type ActionServerToMasterMessage = ActionServerHello | Enroll | ActionResult | ActionStateMessage | RunSteps
+export type ActionServerToMasterMessage =
+  ActionServerHello | Enroll | ActionResult | ActionStateMessage | PowerStateReport | RunSteps
 
 /** Master to Action Server. */
 export type MasterToActionServerMessage =

@@ -48,6 +48,8 @@
       @touchstart="onFullscreenHintGesture"
       @click="onFullscreenHintGesture"
     ></div>
+
+    <PowerBehaviors />
   </div>
 </template>
 
@@ -57,6 +59,8 @@ import { storeToRefs } from 'pinia'
 import { useMacroStore } from '~/stores/macro'
 import { useDevicesStore } from '~/stores/devices'
 import Screen from '~/components/screen/screen.vue'
+import PowerBehaviors from '~/components/remote/PowerBehaviors.vue'
+import { wakeLockReleases } from '~/composables/usePowerBehaviors'
 import { colorToHex } from '~~/packages/shared/types'
 
 definePageMeta({
@@ -291,7 +295,7 @@ const requestFullscreenOnGesture = () => {
 
 // --- This device's own settings, applied live as the master updates them ---
 
-const keepAwake = computed(() => device.value?.settings.keepAwake ?? false)
+const keepAwake = computed(() => !wakeLockReleases.value && (device.value?.settings.keepAwake ?? false))
 const orientation = computed(() => device.value?.settings.orientation ?? 'any')
 
 // Keep awake: the Wake Lock API needs a secure context. Elsewhere (plain http

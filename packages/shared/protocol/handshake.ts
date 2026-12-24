@@ -2,6 +2,7 @@ import type { DeviceInfo } from '../types/device'
 import type { ActionCatalog, NodeId, NodeInfo } from '../types/node'
 import type { NodePluginInfo } from './plugins'
 import type { ActionStateEntry, ActionStateKey } from '../types/actionState'
+import type { ClientInfo, PowerState, ReportedPowerState } from '../types/power'
 import type { MacroState } from '../types/state'
 import type { OSPlatform } from '../platform'
 
@@ -32,6 +33,8 @@ export type RemoteHello = HelloBase & {
   role: 'remote'
   /** The screen already in view, when the client is reconnecting. */
   screenId?: string
+  /** What the client is and can do. Saved, so an editor can configure it while it is offline. */
+  client?: ClientInfo
 }
 
 /** An Action Server, announcing itself and what it can run. */
@@ -48,6 +51,8 @@ export type ActionServerHello = HelloBase & {
   plugins?: NodePluginInfo[]
   /** Set by the action server the master launched itself (`MACROTOUCH_LOCAL_NODE=1`). */
   local?: boolean
+  /** Absent (older action servers) means `active`. */
+  powerState?: ReportedPowerState
 }
 
 export type Hello = EditorHello | RemoteHello | ActionServerHello
@@ -83,6 +88,8 @@ export interface Snapshot {
    * screen some remote is viewing. Absent while no Action Server is connected.
    */
   actionState?: Record<ActionStateKey, ActionStateEntry>
+  /** The power state of every action server, as in {@link PowerStatesMessage}. */
+  powerStates?: Record<NodeId, PowerState>
 }
 
 /**

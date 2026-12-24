@@ -2,6 +2,7 @@ import { errorText } from '../../packages/shared/errors'
 import { DEFAULT_MASTER } from '../../packages/shared/websocket'
 import { connectToMaster, nodeId } from './master-link'
 import { StateMonitor } from './monitor'
+import { watchPower } from './power'
 import { run } from './runner'
 import { PluginHost } from './plugin-host'
 
@@ -9,7 +10,7 @@ import { PluginHost } from './plugin-host'
  * The Action Server process.
  *
  * Connects to the master server, runs actions requested by it, and reports the
- * live state of the actions it is asked to watch.
+ * live state of the actions it is asked to watch and whether this computer is in use.
  * Use `--enroll <token>` to enroll, and `MACROTOUCH_MASTER_URL` to select a master.
  */
 
@@ -17,7 +18,9 @@ const url = process.env.MACROTOUCH_MASTER_URL || `ws://${DEFAULT_MASTER.host}:${
 const host = new PluginHost()
 await host.load()
 const monitor = new StateMonitor(host, nodeId, (states) => link.sendState(states))
+const power = watchPower((state) => link.sendPowerState(state))
 const link = connectToMaster(url, host, {
+  powerState: power.state,
   onRun: (msg) =>
     void run(
       host,
@@ -50,6 +53,7 @@ const link = connectToMaster(url, host, {
 host.onReload((id, before) => monitor.pluginReload(id, before))
 host.onChange(() => link.resendHello())
 const stop = () => {
+  power.stop()
   monitor.stop()
   link.close()
   void host.dispose()

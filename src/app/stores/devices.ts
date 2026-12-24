@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { DeviceInfo, DeviceSettings } from '~~/packages/shared/types/device'
+import type { NodeId } from '~~/packages/shared/types/node'
+import type { PowerState } from '~~/packages/shared/types/power'
 import type { PairClosed, PairingMode, PairPrompt } from '~~/packages/shared/protocol'
 import { useWebSocket } from '~/composables/useWebSocket'
 
@@ -15,6 +17,8 @@ export const useDevicesStore = defineStore('Devices', () => {
   const device = ref<DeviceInfo | null>(null)
   /** Every paired device. Editors only. */
   const devices = ref<DeviceInfo[]>([])
+  /** The power state of every action server, as far as the master knows. */
+  const powerStates = ref<Record<NodeId, PowerState>>({})
 
   const pairingMode = ref<Omit<PairingMode, 'type'>>({ on: false, capped: false })
   /** Pair requests waiting on this editor, oldest first. */
@@ -27,9 +31,10 @@ export const useDevicesStore = defineStore('Devices', () => {
 
   let outcomeTimer: ReturnType<typeof setTimeout> | null = null
 
-  function applySnapshot(self?: DeviceInfo, all?: DeviceInfo[]) {
+  function applySnapshot(self?: DeviceInfo, all?: DeviceInfo[], power?: Record<NodeId, PowerState>) {
     device.value = self ?? null
     devices.value = all ?? []
+    powerStates.value = power ?? {}
   }
 
   function applyPrompt(prompt: PairPrompt) {
@@ -61,6 +66,7 @@ export const useDevicesStore = defineStore('Devices', () => {
   return {
     device,
     devices,
+    powerStates,
     pairingMode,
     prompts,
     challenges,

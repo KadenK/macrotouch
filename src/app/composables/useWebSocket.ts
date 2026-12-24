@@ -1,5 +1,5 @@
 import { useRuntimeConfig } from '#app'
-import { WEBSOCKET_PORT } from '~~/packages/shared/websocket'
+import { HEARTBEAT_TIMEOUT_MS, WEBSOCKET_PORT } from '~~/packages/shared/websocket'
 import { PROTOCOL_VERSION } from '~~/packages/shared/protocol'
 import type {
   ActionResult,
@@ -14,11 +14,13 @@ import type {
   PairClosed,
   PairingMode,
   PairPrompt,
+  PowerStatesMessage,
   ProtocolError,
   ProtocolErrorCode,
   Snapshot,
   StatePatch,
 } from '~~/packages/shared/protocol'
+import { clientInfo } from '~/composables/usePowerBehaviors'
 
 type WebSocketHandlers = {
   snapshot?: (snapshot: Snapshot) => void
@@ -28,6 +30,7 @@ type WebSocketHandlers = {
   actionResult?: (result: ActionResult) => void
   devices?: (message: DevicesMessage) => void
   deviceUpdate?: (message: DeviceUpdate) => void
+  powerStates?: (message: PowerStatesMessage) => void
   pairingMode?: (message: PairingMode) => void
   pairPrompt?: (message: PairPrompt) => void
   pairChallenge?: (message: PairChallenge) => void
@@ -79,7 +82,10 @@ const FATAL_CODES = new Set<ProtocolErrorCode>([
 ])
 
 const FIRST_RETRY_MS = 500
-const MAX_RETRY_MS = 15_000
+/** Short, so a remote is back soon after the computer it follows wakes. */
+const MAX_RETRY_MS = 5000
+/** A computer that is asleep never answers, and the browser would wait for minutes. */
+const CONNECT_TIMEOUT_MS = 8000
 
 const createWebSocket = () => {
   const ws = ref<WebSocket | null>(null)
@@ -93,6 +99,9 @@ const createWebSocket = () => {
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let retryDelay = FIRST_RETRY_MS
   let stopped = false
+  /** Runs out when the master has gone without closing the connection, as when its computer sleeps. */
+  let silenceTimer: ReturnType<typeof setTimeout> | null = null
+  let heardAt = Date.now()
 
   function clearRetry() {
     if (retryTimer !== null) {
@@ -132,23 +141,47 @@ const createWebSocket = () => {
     const socket = new WebSocket(masterSocketUrl())
     ws.value = socket
 
+    const closed = () => {
+      if (silenceTimer !== null) clearTimeout(silenceTimer)
+      isConnected.value = false
+      ws.value = null
+      handlers.close?.()
+      if (fatalError.value) status.value = 'offline'
+      else if (stopped) status.value = 'offline'
+      else scheduleRetry()
+      console.log('WebSocket disconnected')
+    }
+    const dropAfter = (ms: number) => {
+      if (silenceTimer !== null) clearTimeout(silenceTimer)
+      silenceTimer = setTimeout(() => {
+        // Closing waits for an answer that won't come, so let go of it first.
+        socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
+        socket.close()
+        closed()
+      }, ms)
+    }
+    const heard = () => {
+      heardAt = Date.now()
+      dropAfter(HEARTBEAT_TIMEOUT_MS)
+    }
+    dropAfter(CONNECT_TIMEOUT_MS)
+
     socket.onopen = () => {
+      heard()
       isConnected.value = true
       status.value = 'open'
       retryDelay = FIRST_RETRY_MS
       // hello first, always. The master answers with a snapshot, and the store
       // applies that wholesale — so replaying it here is what resyncs a client
       // that has been away.
-      send({
-        type: 'hello',
-        protocolVersion: PROTOCOL_VERSION,
-        role,
-      })
+      const hello = { type: 'hello', protocolVersion: PROTOCOL_VERSION } as const
+      send(role === 'remote' ? { ...hello, role, client: clientInfo.value } : { ...hello, role })
       handlers.open?.()
       console.log('WebSocket connected')
     }
 
     socket.onmessage = (event: MessageEvent) => {
+      heard()
       let data: MasterToClientMessage | undefined
       try {
         data = JSON.parse(event.data)
@@ -174,6 +207,9 @@ const createWebSocket = () => {
           break
         case 'device-update':
           handlers.deviceUpdate?.(data)
+          break
+        case 'power-states':
+          handlers.powerStates?.(data)
           break
         case 'pairing-mode':
           handlers.pairingMode?.(data)
@@ -209,15 +245,7 @@ const createWebSocket = () => {
       }
     }
 
-    socket.onclose = () => {
-      isConnected.value = false
-      ws.value = null
-      handlers.close?.()
-      if (fatalError.value) status.value = 'offline'
-      else if (stopped) status.value = 'offline'
-      else scheduleRetry()
-      console.log('WebSocket disconnected')
-    }
+    socket.onclose = closed
 
     socket.onerror = (error: Event) => {
       handlers.socketError?.(error)
@@ -259,6 +287,8 @@ const createWebSocket = () => {
     isConnected: readonly(isConnected),
     status: readonly(status),
     fatalError: readonly(fatalError),
+    /** When anything last came from the master, in epoch ms. */
+    lastHeardAt: () => heardAt,
     connect,
     disconnect,
     send,

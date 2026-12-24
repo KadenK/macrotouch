@@ -10,3 +10,8 @@ export const DEFAULT_MASTER = {
   httpPort: HTTP_PORT,
   wsPort: WEBSOCKET_PORT,
 }
+
+/** How often the master checks each connection and tells browsers it is there. */
+export const HEARTBEAT_MS = 10_000
+/** A client that hears nothing for this long can take the master for gone. */
+export const HEARTBEAT_TIMEOUT_MS = 25_000

@@ -5,6 +5,7 @@ import type {
   StateCommand,
 } from '../../packages/shared/protocol'
 import { isImageSpan } from '../../packages/shared/types/macro'
+import { isClientInfo, isPowerBehaviorChoices, isReportedPowerState } from '../../packages/shared/types/power'
 import { BAKED_EXTS, IMAGE_ID_RE, IMAGE_REV_RE } from './image-ids'
 
 /**
@@ -162,6 +163,7 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
       if (role === 'action-server') {
         if (
           (parsed.local !== undefined && typeof parsed.local !== 'boolean') ||
+          (parsed.powerState !== undefined && !isReportedPowerState(parsed.powerState)) ||
           (parsed.plugins !== undefined &&
             (!Array.isArray(parsed.plugins) ||
               !parsed.plugins.every((p: unknown) => isObj(p) && isStr(p.id) && isStr(p.sha256)))) ||
@@ -179,6 +181,9 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
       }
       if (role === 'remote' && parsed.screenId !== undefined && !isStr(parsed.screenId)) {
         return fail('remote hello screenId must be a string when present')
+      }
+      if (role === 'remote' && parsed.client !== undefined && !isClientInfo(parsed.client)) {
+        return fail('Invalid client in remote hello')
       }
       return parsed as unknown as ClientToMasterMessage
     }
@@ -236,11 +241,20 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
         (!isObj(settings) ||
           Object.entries(settings).some(([key, value]) => {
             if (value === null)
-              return !['defaultScreenId', 'keepAwake', 'orientation', 'allowedScreenIds'].includes(key)
+              return ![
+                'defaultScreenId',
+                'keepAwake',
+                'orientation',
+                'allowedScreenIds',
+                'boundNodeId',
+                'powerBehaviors',
+              ].includes(key)
             if (key === 'defaultScreenId') return !isStr(value)
             if (key === 'keepAwake') return typeof value !== 'boolean'
             if (key === 'orientation') return !['any', 'portrait', 'landscape'].includes(String(value))
             if (key === 'allowedScreenIds') return !Array.isArray(value) || !value.every(isStr)
+            if (key === 'boundNodeId') return !isStr(value)
+            if (key === 'powerBehaviors') return !isPowerBehaviorChoices(value)
             return true
           }))
       )
@@ -267,6 +281,12 @@ export function parseClientMessage(raw: string): ClientToMasterMessage | ActionS
         return fail('action-state requires states, each with a key')
       }
       return parsed as unknown as ActionServerToMasterMessage
+    case 'power-state':
+      if (!isReportedPowerState(parsed.state)) return fail('Invalid power-state')
+      return parsed as unknown as ActionServerToMasterMessage
+    case 'client-info':
+      if (!isClientInfo(parsed.client)) return fail('Invalid client-info')
+      return parsed as unknown as ClientToMasterMessage
     case 'macro-trigger':
       if (!isStr(parsed.requestId)) return fail('macro-trigger requires requestId')
       if (!isStr(parsed.macroId)) return fail('macro-trigger requires macroId')

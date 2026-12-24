@@ -13,8 +13,9 @@ import type { OSPlatform } from '../shared/platform';
 import type { ActionLayout, ActionSetting, ActionStateInfo } from '../shared/types/action';
 import type { ActionAppearance, ActionStateReading, ActionStateValue, MediaInfo } from '../shared/types/actionState';
 import type { ActionOption, Availability, PluginActionManifest, PluginManifest, PluginOS } from '../shared/types/plugin';
+import type { PowerBehaviorInfo, PowerState } from '../shared/types/power';
 import type { PluginTestResult } from '../shared/protocol/plugins';
-export type { ActionLayout, ActionSetting, ActionOption, ActionStateInfo, ActionStateValue, ActionStateReading, ActionAppearance, MediaInfo, Availability, PluginManifest, PluginOS, PluginTestResult, };
+export type { ActionLayout, ActionSetting, ActionOption, ActionStateInfo, ActionStateValue, ActionStateReading, ActionAppearance, MediaInfo, Availability, PluginManifest, PluginOS, PluginTestResult, PowerBehaviorInfo, PowerState, };
 export { ActionType } from '../shared/types/action';
 /** For a face's `ui.mjs`: which of its declared parts a macro shows (the `parts` face setting). */
 export { shownFaceParts, type FacePart } from '../shared/types/plugin';

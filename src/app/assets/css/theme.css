@@ -76,6 +76,8 @@
 
   --border-width: 1px;
 
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23111827' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+
   color-scheme: light;
 }
 
@@ -111,6 +113,8 @@
 
   --shadow-sm: none;
 
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 4l4 4 4-4'/%3E%3C/svg%3E");
+
   color-scheme: dark;
 }
 
@@ -128,6 +132,17 @@ button,
 input,
 select {
   font-family: inherit;
+}
+
+/* The browser's own arrow ignores padding, so dropdowns draw their own.
+   !important because components set `background` and `padding` on their selects. */
+select {
+  appearance: none;
+  padding-right: 2rem !important;
+  background-image: var(--select-arrow) !important;
+  background-repeat: no-repeat !important;
+  background-position: right 0.75rem center !important;
+  background-size: 0.75rem !important;
 }
 
 a {

@@ -8,6 +8,7 @@ import { icons as fileIcons } from '@iconify-json/file-icons'
 import { colorToHex, type Macro } from '~~/packages/shared/types'
 import { useMacroStore } from '~/stores/macro'
 import { setPluginFaces } from '~/composables/useMacroFace'
+import { setPluginPowerBehaviors } from '~/composables/usePowerBehaviors'
 import { macroImageSrc } from '~/composables/useMacroImage'
 
 const collections: Record<string, typeof ic> = {
@@ -150,7 +151,10 @@ export default defineNuxtPlugin(() => {
           return (await imports.get(url)) ? plugin : undefined
         }),
       )
-      if (current === generation) setPluginFaces(loaded.filter((p) => p !== undefined))
+      if (current !== generation) return
+      const ready = loaded.filter((p) => p !== undefined)
+      setPluginFaces(ready)
+      setPluginPowerBehaviors(ready)
     },
     { deep: true, immediate: true },
   )

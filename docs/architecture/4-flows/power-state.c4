@@ -1,0 +1,36 @@
+// Flow: a remote following a computer that goes to sleep and wakes, or disappears
+views "4. Flows" {
+  dynamic view flow-power-state {
+    variant sequence
+    title 'Computer Sleeps, Remote Follows'
+
+    macrotouch.remote.ws -> macrotouch.master.gateway 'hello: remote, power behaviors it has'
+    user -> macrotouch.editor.devices 'chooses the computer a remote follows'
+    macrotouch.editor.devices -> macrotouch.editor.ws 'update-device: boundNodeId, powerBehaviors'
+    macrotouch.editor.ws -> macrotouch.master.gateway 'update-device'
+    macrotouch.master.gateway -> macrotouch.remote.ws 'device-update'
+
+    os -> macrotouch.action.power 'about to sleep'
+    macrotouch.action.power -> macrotouch.action.masterLink 'asleep'
+    macrotouch.action.masterLink -> macrotouch.master.gateway 'power-state: asleep'
+    macrotouch.action.power -> os 'lets sleep go ahead'
+    macrotouch.master.gateway -> macrotouch.master.power 'report()'
+    macrotouch.master.gateway -> macrotouch.remote.ws 'power-states'
+    macrotouch.remote.ws -> macrotouch.remote.store 'update'
+    macrotouch.remote.store -> macrotouch.remote.power 'blank screen, release wake lock, broadcast'
+
+    alt {
+      when 'the computer wakes' {
+        macrotouch.action.masterLink -> macrotouch.master.gateway 'power-state: active (or hello, if disconnected)'
+        macrotouch.master.gateway -> macrotouch.remote.ws 'power-states'
+      }
+      when 'an action server is lost without a word' {
+        macrotouch.master.power -> macrotouch.master.gateway 'offline after 30 s'
+        macrotouch.master.gateway -> macrotouch.remote.ws 'power-states'
+      }
+      else 'the master itself is lost' {
+        macrotouch.remote.ws -> macrotouch.remote.power 'offline after 30 s'
+      }
+    }
+  }
+}

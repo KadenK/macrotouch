@@ -50,6 +50,17 @@
       :label="setting.label"
       @update:model-value="emit('update:modelValue', colorFromHex($event))"
     />
+    <div v-else-if="setting.type === ActionType.String && setting.multiline" class="text-input multiline">
+      <div v-if="setting.prefix" :id="`${id}-prefix`" class="prefix">{{ setting.prefix }}</div>
+      <textarea
+        :id="id"
+        rows="4"
+        spellcheck="false"
+        :aria-describedby="setting.prefix ? `${id}-prefix` : undefined"
+        :value="String(modelValue ?? '')"
+        @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
+      ></textarea>
+    </div>
     <component
       :is="textControls[setting.type] ?? StringInput"
       v-else
@@ -182,6 +193,38 @@ watch(
   font-size: 0.8rem;
   text-decoration: underline;
   cursor: pointer;
+}
+
+/* One box, whose prefix can't be edited. */
+.multiline {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.multiline:focus-within {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+.multiline textarea {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.prefix {
+  color: var(--color-text-subtle);
+  white-space: pre-wrap;
+  cursor: default;
+  user-select: none;
 }
 
 /* Its content decides its height; only a face fills its cell. */

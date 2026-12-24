@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DeviceInfo, DeviceRole, DeviceSettings } from '../../packages/shared/types/device'
+import type { ClientInfo } from '../../packages/shared/types/power'
 
 export type DeviceRecord = Omit<DeviceInfo, 'online'> & { secretHash: string }
 const hash = (secret: string) => createHash('sha256').update(secret).digest('hex')
@@ -94,6 +95,13 @@ export class DeviceStore extends EventEmitter {
       }
     this.save(id)
     return record
+  }
+  /** What the client on this device says it is and can do. Said on every connection, so saved only when it changes. */
+  setClient(id: string, client: ClientInfo) {
+    const record = this.get(id)
+    if (!record || JSON.stringify(record.client) === JSON.stringify(client)) return
+    record.client = client
+    this.save(id)
   }
   revoke(id: string) {
     const record = this.get(id)

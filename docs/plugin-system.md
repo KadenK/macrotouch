@@ -97,6 +97,7 @@ The `macrotouch` key of `package.json`. `name` and `version` are required at the
 | `checks`, `requires`, `ready` | See [Checks](#checks-when-an-action-can-run). |
 | `actions` | Per-action `requires`, `ready` and `platforms`, keyed by action id, so they're checked without loading your code. |
 | `faces` | See [Faces](#faces). |
+| `powerBehaviors` | See [Power behaviors](#power-behaviors). |
 
 ### The module
 
@@ -165,6 +166,7 @@ Each setting has a `key`, a `label` and a `type`, which picks the control:
 
 - **`default`**: the value a new macro starts with. A macro saved before the setting existed gets it when it is next edited, so `execute` should still cope without it.
 - **`hint`**: help text under the control.
+- **`multiline`** (`string`): a box for several lines, such as a script. **`prefix`** puts fixed text at the top of it, e.g. the variables your code gives the script. It isn't part of the value.
 - **`optionIcons`** (`enum`): the icon a new macro starts with per option, e.g. `{ Lock: 'ic:baseline-lock' }`; without one it starts with the action's `icon`.
 - **`element`**, in place of `type`: [your own control](#your-own-controls-and-layouts).
 
@@ -540,6 +542,21 @@ customElements.define('hello-digits', HelloDigits)
 - `<mt-icon name="ic:baseline-home">` draws an icon from the app's icon sets.
 - `<mt-macro-face>` draws the standard icon face (set its `macro` and `showLabel` properties), for a face that's "the normal button, plus something".
 - If a face's plugin isn't loaded yet, or was removed, the macro is drawn with the standard face for its live state until it is.
+
+## Power behaviors
+
+A web remote can react when the computer it follows turns its screen off, sleeps or goes offline ([Power states](power-states.md)). A plugin adds its own reactions with `powerBehaviors` in the manifest and a custom element for each in `ui.mjs`. The user sets them up under **Devices**.
+
+```json
+"powerBehaviors": [
+  { "id": "clock", "label": "Show a clock", "element": "hello-clock", "defaultStates": ["screen-off"],
+    "settings": [{ "key": "dim", "label": "Dim", "type": "boolean", "default": true }] }
+]
+```
+
+The element is on the page for as long as the behavior applies: start in `connectedCallback` and undo it in `disconnectedCallback`. It gets `state`, `prevState` (undefined at first) and `settings` (the values by key) as properties, just after it is connected. With `"mode": "change"` it is added anew on every change, `active` included. It sits in a layer over the whole screen that ignores taps, so set `pointer-events: auto` on anything that needs them.
+
+The other fields are the same as for [any client's behaviors](power-states.md#writing-your-own-client).
 
 ## Reference
 

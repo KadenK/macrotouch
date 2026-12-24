@@ -38,14 +38,14 @@ export class ActionServerRegistry {
   }
 
   getLocal(): { socket: NodeSocket; info: NodeInfo; catalog: ActionCatalog } | undefined {
-    for (const [socket, { info, catalog }] of this.nodes) {
+    for (const [socket, { info, catalog }] of this.newestFirst()) {
       if (socket.readyState === 1 && info.local) return { socket, info, catalog }
     }
     return undefined
   }
 
   getById(id: string): { socket: NodeSocket; info: NodeInfo; catalog: ActionCatalog } | undefined {
-    for (const [socket, { info, catalog }] of this.nodes) {
+    for (const [socket, { info, catalog }] of this.newestFirst()) {
       if (socket.readyState === 1 && info.nodeId === id) return { socket, info, catalog }
     }
     return undefined
@@ -57,7 +57,7 @@ export class ActionServerRegistry {
   }
 
   infos(): NodeInfo[] {
-    return [...this.nodes.values()].map(({ info }) => info)
+    return [...new Map([...this.nodes.values()].map(({ info }) => [info.nodeId, info])).values()]
   }
 
   /** True while any node is registered. */
@@ -95,6 +95,11 @@ export class ActionServerRegistry {
     for (const { info, catalog } of this.nodes.values())
       catalogs[info.nodeId] = { groups: [...catalog.groups, AUTOMATION_GROUP] }
     return catalogs
+  }
+
+  /** A node that reconnects is here twice until its dead connection is noticed, and only the new one works. */
+  private newestFirst(): [NodeSocket, Entry][] {
+    return [...this.nodes].reverse()
   }
 
   private notify(): void {

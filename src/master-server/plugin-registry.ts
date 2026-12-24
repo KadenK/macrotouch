@@ -5,6 +5,7 @@ import { readManifest } from '../action-server/plugin-manifest'
 import {
   canonicalPluginPayload,
   isFaceManifest,
+  isPluginPowerBehaviorManifest,
   isSafePluginPath,
   validatePluginFiles,
   type InstalledPlugin,
@@ -42,6 +43,11 @@ export class PluginRegistry {
     if (manifest.id.startsWith('core-')) throw new Error('Reserved plugin id')
     if (manifest.faces !== undefined && (!Array.isArray(manifest.faces) || !manifest.faces.every(isFaceManifest)))
       throw new Error('Invalid face manifest')
+    if (
+      manifest.powerBehaviors !== undefined &&
+      (!Array.isArray(manifest.powerBehaviors) || !manifest.powerBehaviors.every(isPluginPowerBehaviorManifest))
+    )
+      throw new Error('Invalid power behavior manifest')
 
     const server = manifest.server ?? 'server.mjs'
     // A UI-only plugin (faces, no actions) needs no server entry unless it names one.
@@ -71,6 +77,7 @@ export class PluginRegistry {
       ...(manifest.settings ? { settingFields: manifest.settings } : {}),
       ...(manifest.icon ? { icon: manifest.icon } : {}),
       ...(manifest.faces ? { faces: manifest.faces } : {}),
+      ...(manifest.powerBehaviors ? { powerBehaviors: manifest.powerBehaviors } : {}),
       ...(manifest.ui ? { uiUrl: `/plugins/${manifest.id}/${sha256}/${manifest.ui}` } : {}),
     }
     const target = path.join(this.directory, `${manifest.id}.json`)

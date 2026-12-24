@@ -107,6 +107,11 @@ model {
       technology 'pages/remote.vue'
     }
 
+    power = service 'PowerBehaviors' {
+      description 'Does what this remote is set to do in the current power state of the computer it follows, such as blanking the screen; works out offline itself when the master is gone'
+      technology 'components/remote/PowerBehaviors.vue'
+    }
+
     cell = ui 'MacroCell' {
       description 'One macro on screen: a button, slider, or readout'
       technology 'components/macro/MacroCell.vue'
@@ -118,14 +123,16 @@ model {
     start -[call]-> ws 'send(pair-request, pair-answer)'
     grid -[call]-> store 'read screens, setScreen()'
     grid -[call]-> cell 'renders'
+    power -[call]-> store 'read power state and this device\'s settings'
+    ws -[event]-> power 'connection lost'
     cell -[call]-> store 'read state, trigger()'
     cell -[call]-> faces 'display(macro)'
   }
 
-  macrotouch.editor.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, commands, state-patch, catalogs, list-options, action-result, plugin-secrets, claim, pair-decision, resume-pairing, devices, update-device, revoke-device, create-enrollment-token' {
+  macrotouch.editor.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, commands, state-patch, catalogs, list-options, action-result, plugin-secrets, power-states, heartbeat, claim, pair-decision, resume-pairing, devices, update-device, revoke-device, create-enrollment-token' {
     technology 'WebSocket'
   }
-  macrotouch.remote.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, pair-request, pair-answer, view-screen, macro-trigger, state-patch, action-state' {
+  macrotouch.remote.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, pair-request, pair-answer, view-screen, macro-trigger, state-patch, action-state, power-states, client-info, heartbeat' {
     technology 'WebSocket'
   }
   macrotouch.editor.settings -[message]-> macrotouch.electron 'desktop settings' {

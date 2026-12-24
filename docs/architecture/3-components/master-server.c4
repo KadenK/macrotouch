@@ -46,6 +46,11 @@ model {
       technology 'src/master-server/action-server-registry.ts'
     }
 
+    power = service 'PowerStates' {
+      description 'Keeps the power state of every action server, and counts one as offline after 30 seconds without contact'
+      technology 'src/master-server/power-state.ts'
+    }
+
     watch = service 'WatchTracker' {
       description 'Works out which live actions are on screen and tells each action server'
       technology 'src/master-server/watch-tracker.ts'
@@ -85,6 +90,8 @@ model {
     store -[call]-> stateFile 'load(), save()'
     gateway -[call]-> actionServers 'register(), setState()'
     actionServers -[event]-> gateway 'change'
+    gateway -[call]-> power 'report(nodeId, state), lost(nodeId)'
+    power -[event]-> gateway 'change'
     gateway -[call]-> router 'trigger()'
     gateway -[call]-> watch 'setViewedScreen(), removeClient()'
     store -[event]-> watch 'change'

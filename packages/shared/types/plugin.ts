@@ -1,6 +1,7 @@
 import type { OSPlatform } from '../platform'
 import { isStateKind, type ActionStateInfo, type ActionStateKind } from './action'
 import type { Color } from './common'
+import { isPowerBehaviorInfo, type PowerBehaviorInfo } from './power'
 
 /**
  * Plugins: packages of actions (and macro faces) for one product or
@@ -130,6 +131,8 @@ export interface PluginManifest {
   ready?: CheckRef[]
   /** Faces shipped in `ui`. */
   faces?: PluginFaceManifest[]
+  /** Power behaviors shipped in `ui`, for web remotes. */
+  powerBehaviors?: PluginPowerBehaviorManifest[]
   /** Keyed by the action's short id (without the plugin prefix). */
   actions?: Record<string, PluginActionManifest>
 }
@@ -220,6 +223,8 @@ export interface InstalledPlugin {
   uiUrl?: string
   /** Faces the plugin's `ui.mjs` defines. */
   faces?: PluginFaceManifest[]
+  /** Power behaviors the plugin's `ui.mjs` defines. */
+  powerBehaviors?: PluginPowerBehaviorManifest[]
   /** Epoch ms. */
   installedAt: number
 }
@@ -541,6 +546,21 @@ export function isFaceManifest(value: unknown): value is PluginFaceManifest {
     isLabelledList(face.styles) &&
     (!face.styles || (face.styles as FaceStyle[]).every((s) => s.icon === undefined || typeof s.icon === 'string'))
   )
+}
+
+/** Something a plugin lets a web remote do when the computer it follows changes state. */
+export interface PluginPowerBehaviorManifest extends PowerBehaviorInfo {
+  /**
+   * The custom element tag `ui.mjs` defines. It is on the page while the
+   * behavior applies, so it starts in `connectedCallback` and is undone in
+   * `disconnectedCallback`. It gets `state` and `settings` as properties.
+   */
+  element: string
+}
+
+/** Checks a power behavior manifest's shape (it comes from an uploaded package). */
+export function isPluginPowerBehaviorManifest(value: unknown): value is PluginPowerBehaviorManifest {
+  return isPowerBehaviorInfo(value) && typeof (value as { element?: unknown }).element === 'string'
 }
 
 /** One choice of an action setting, listed by the action or supplied by the plugin at runtime (`list-options`). */

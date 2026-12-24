@@ -1,4 +1,5 @@
 import type { NodeId } from './node'
+import type { ClientInfo, PowerBehaviorChoices } from './power'
 
 /**
  * Paired devices.
@@ -37,6 +38,10 @@ export interface DeviceSettings {
    * and `view-screen` or `macro-trigger` outside them is refused.
    */
   allowedScreenIds?: string[] | null
+  /** The action server a remote follows: the one whose power state it reacts to. Absent or null: none. */
+  boundNodeId?: NodeId | null
+  /** What the remote does about them. Absent or null: what its behaviors do by default. */
+  powerBehaviors?: PowerBehaviorChoices | null
 }
 
 /** One paired device, as editors see it in the device list and a device sees itself. */
@@ -56,5 +61,7 @@ export interface DeviceInfo {
   online: boolean
   /** Action servers only: the node id bound at enrollment. */
   nodeId?: NodeId
+  /** Remotes only: what the client last said it is and can do. */
+  client?: ClientInfo
   settings: DeviceSettings
 }

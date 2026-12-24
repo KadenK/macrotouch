@@ -11,9 +11,11 @@ import { PluginRegistry } from './plugin-registry'
 import type { Macro } from '../../packages/shared/types'
 import { MULTI_STEP_ACTION, macroStateSource } from '../../packages/shared/types/steps'
 import { PROTOCOL_VERSION } from '../../packages/shared/protocol'
+import { HEARTBEAT_MS } from '../../packages/shared/websocket'
 import { ActionStateHub } from './action-state'
 import { ActionRouter } from './action-router'
 import { ActionServerRegistry } from './action-server-registry'
+import { PowerStates } from './power-state'
 import { StepRunner } from './step-runner'
 import type { PairingService } from './pairing'
 import type { DeviceStore } from './devices'
@@ -36,8 +38,10 @@ export type WebSocketConnection = {
   readyState: number
   send(data: string): void
   close(): void
+  ping(): void
+  terminate(): void
   on(event: 'message', listener: (message: { toString(): string }) => void): void
-  on(event: 'close', listener: () => void): void
+  on(event: 'close' | 'pong', listener: () => void): void
 }
 
 type Client = {
@@ -51,6 +55,8 @@ type Client = {
   userAgent: string
   remoteState?: MacroState
   allowedKey?: string
+  /** Whether anything has come from it since the last heartbeat. */
+  heard: boolean
 }
 
 const COMMAND_TYPES = new Set<StateCommand['type']>([
@@ -137,6 +143,30 @@ export function startGateway(port: number, options: GatewayOptions) {
   const send = (socket: WebSocketConnection, msg: MasterToClientMessage) => {
     if (socket.readyState === 1) socket.send(JSON.stringify(msg))
   }
+  const sendToClients = (msg: MasterToClientMessage) => {
+    for (const { socket, role } of clients.values()) if (role === 'editor' || role === 'remote') send(socket, msg)
+  }
+
+  const enrolledNodeIds = () => new Set(devices.list().flatMap((record) => record.nodeId ?? []))
+  const power = new PowerStates(enrolledNodeIds(), () => sendToClients({ type: 'power-states', states: power.all() }))
+
+  // A computer that sleeps, crashes or leaves the network never closes its
+  // socket, which would otherwise look connected for as long as TCP allows.
+  let lastBeat = Date.now()
+  const heartbeat = setInterval(() => {
+    const now = Date.now()
+    // This computer was asleep itself, so nobody had a chance to answer.
+    const overslept = now - lastBeat > 2 * HEARTBEAT_MS
+    lastBeat = now
+    for (const { socket, heard } of clients.values()) if (!heard && !overslept) socket.terminate()
+    for (const client of clients.values()) {
+      if (client.socket.readyState !== 1) continue
+      client.heard = false
+      client.socket.ping()
+    }
+    sendToClients({ type: 'heartbeat' })
+  }, HEARTBEAT_MS)
+  heartbeat.unref()
 
   const sendError = (socket: WebSocketConnection, error: ProtocolError, requestId?: string) =>
     send(socket, { type: 'error', error, ...(requestId ? { requestId } : {}) })
@@ -190,6 +220,7 @@ export function startGateway(port: number, options: GatewayOptions) {
       device: info(client.deviceId!),
       ...(client.role === 'editor' ? { catalogs: nodes.catalogs(), nodes: nodes.infos(), devices: allDevices() } : {}),
       ...(cachedState ? { actionState: cachedState } : {}),
+      powerStates: power.all(),
     })
   }
   const broadcast = (msg: MasterToClientMessage) => {
@@ -268,6 +299,11 @@ export function startGateway(port: number, options: GatewayOptions) {
     }
   })
   devices.on('revoked', (id: string) => {
+    const enrolled = enrolledNodeIds()
+    power.retain(enrolled)
+    for (const { id: follower, settings } of devices.list())
+      if (settings.boundNodeId && !enrolled.has(settings.boundNodeId))
+        devices.update(follower, { settings: { boundNodeId: null } })
     for (const c of clients.values())
       if (c.deviceId === id) {
         sendError(c.socket, { code: 'revoked', message: 'Device revoked' })
@@ -339,6 +375,7 @@ export function startGateway(port: number, options: GatewayOptions) {
   const shutdown = () => {
     if (isShuttingDown) return
     isShuttingDown = true
+    clearInterval(heartbeat)
     for (const { socket } of clients.values()) {
       try {
         socket.close()
@@ -370,10 +407,13 @@ export function startGateway(port: number, options: GatewayOptions) {
       viewedScreenId: null,
       address: req.socket.remoteAddress,
       userAgent: req.headers['user-agent'] ?? '',
+      heard: true,
     }
     clients.set(socket, client)
+    socket.on('pong', () => (client.heard = true))
 
     socket.on('message', (raw: { toString(): string }) => {
+      client.heard = true
       const msg = parseClientMessage(raw.toString())
 
       if (isProtocolError(msg)) {
@@ -476,6 +516,7 @@ export function startGateway(port: number, options: GatewayOptions) {
           }
           nodePlugins.set(socket, msg.plugins)
           nodes.register(socket, msg)
+          power.report(msg.nodeId, msg.powerState ?? 'active')
           syncNode(socket)
           return
         }
@@ -486,6 +527,7 @@ export function startGateway(port: number, options: GatewayOptions) {
         nodes.remove(socket)
         client.role = msg.role
         devices.touch(record.id, client.address)
+        if (msg.role === 'remote' && msg.client) devices.setClient(record.id, msg.client)
         if (msg.role === 'remote' && msg.screenId && filtered(client).screens[msg.screenId])
           client.viewedScreenId = msg.screenId
 
@@ -520,6 +562,17 @@ export function startGateway(port: number, options: GatewayOptions) {
           sendError(socket, {
             code: 'invalid-message',
             message: 'action-state requires a node connection',
+          })
+        return
+      }
+
+      if (msg.type === 'power-state') {
+        const nodeId = client.role === 'action-server' && devices.get(client.deviceId!)?.nodeId
+        if (nodeId) power.report(nodeId, msg.state)
+        else
+          sendError(socket, {
+            code: 'invalid-message',
+            message: 'power-state requires a node connection',
           })
         return
       }
@@ -636,6 +689,12 @@ export function startGateway(port: number, options: GatewayOptions) {
         return
       }
 
+      if (msg.type === 'client-info') {
+        if (client.role === 'remote') devices.setClient(client.deviceId!, msg.client)
+        else sendError(socket, { code: 'invalid-message', message: 'client-info requires a remote connection' })
+        return
+      }
+
       if (msg.type === 'view-screen') {
         if (client.role === 'remote' && msg.screenId !== null && !filtered(client).screens[msg.screenId]) {
           sendError(socket, { code: 'forbidden', message: 'Screen is not allowed' })
@@ -700,6 +759,9 @@ export function startGateway(port: number, options: GatewayOptions) {
       syncProgress.delete(socket)
       nodes.remove(socket)
       clients.delete(socket)
+      const nodeId = client.role === 'action-server' && devices.get(client.deviceId!)?.nodeId
+      // It may have reconnected before this connection was found dead.
+      if (nodeId && !nodes.getById(nodeId)) power.lost(nodeId)
       if (client.deviceId) devices.touch(client.deviceId, client.address)
       if (client.role === 'remote' && client.viewedScreenId) actionState.recompute()
       console.log('WebSocket client disconnected')

@@ -24,7 +24,7 @@
 
     <dl class="meta">
       <dt>Status</dt>
-      <dd>{{ d.online ? 'Online' : 'Offline' }}</dd>
+      <dd>{{ status }}</dd>
       <dt>Last seen</dt>
       <dd>
         {{ d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleString() : 'Never' }}
@@ -78,6 +78,15 @@
         </select>
       </label>
 
+      <div class="row">
+        <span>
+          Power State Binding
+          <small class="note">{{ followed ? `Follows: ${followed}` : 'Not following a computer' }}</small>
+        </span>
+        <button type="button" class="btn btn-secondary" @click="powerOpen = true">Configure</button>
+      </div>
+      <PowerModal v-model="powerOpen" :device="d" />
+
       <fieldset class="allowed">
         <legend>Allowed screens</legend>
         <label class="check">
@@ -115,9 +124,12 @@
 </template>
 
 <script lang="ts" setup>
-import { ref, toRef } from 'vue'
+import { computed, ref, toRef } from 'vue'
 import { useDevicesStore } from '~/stores/devices'
 import ToggleSwitch from '~/components/ui/ToggleSwitch.vue'
+import PowerModal from './PowerModal.vue'
+import { useActionServerNames } from '~/composables/useActionServerNames'
+import { POWER_STATE_LABELS } from '~~/packages/shared/types/power'
 import type { DeviceInfo, ScreenOrientationSetting } from '~~/packages/shared/types/device'
 
 /** One paired device: its status, rename and revoke, and a remote's settings. */
@@ -129,6 +141,21 @@ const props = defineProps<{
 const devices = useDevicesStore()
 // `d` keeps the template short; the prop is reactive through `props`.
 const d = toRef(props, 'device')
+
+/** An action server's own state says more than whether it is connected. */
+const status = computed(() => {
+  const connection = d.value.online ? 'Online' : 'Offline'
+  const power = d.value.nodeId && devices.powerStates[d.value.nodeId]
+  return power && power !== 'offline' ? `${connection} (${POWER_STATE_LABELS[power].toLowerCase()})` : connection
+})
+
+// --- The computer a remote follows ---
+const powerOpen = ref(false)
+const serverNames = useActionServerNames()
+const followed = computed(() => {
+  const nodeId = d.value.settings.boundNodeId
+  return nodeId ? (serverNames.value.get(nodeId) ?? 'an unknown computer') : undefined
+})
 
 // --- Rename ---
 const renaming = ref(false)
@@ -260,6 +287,12 @@ function revoke() {
   justify-content: space-between;
   gap: var(--space-4);
   color: var(--color-ink-2);
+}
+
+.note {
+  display: block;
+  color: var(--color-text-subtle);
+  font-size: 0.8rem;
 }
 
 .allowed {

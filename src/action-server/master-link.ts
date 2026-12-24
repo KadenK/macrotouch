@@ -9,13 +9,15 @@ import {
   type ActionStateMessage,
   type ActionResult,
   type ActionServerHello,
+  type PowerStateReport,
   type ReadState,
   type RunAction,
   type RunSteps,
   type StepsResult,
   type WatchActions,
 } from '../../packages/shared/protocol'
-import type { ActionStateEntry } from '../../packages/shared/types'
+import type { ActionStateEntry, ReportedPowerState } from '../../packages/shared/types'
+import { HEARTBEAT_TIMEOUT_MS } from '../../packages/shared/websocket'
 import { uuid } from '../../packages/shared/uuid'
 import { toCatalog } from './catalog'
 import type { PluginHost } from './plugin-host'
@@ -79,10 +81,14 @@ export type MasterLinkHandlers = {
   onRun: (msg: RunAction) => void
   onWatch: (msg: WatchActions) => void
   onRead: (msg: ReadState) => void
+  /** This computer's power state, for `hello`. */
+  powerState: () => ReportedPowerState
 }
 
 export type MasterLink = {
   sendState: (states: ActionStateEntry[]) => void
+  /** Resolves once the master has it, or after a second without an answer. */
+  sendPowerState: (state: ReportedPowerState) => Promise<void>
   resendHello: () => void
   sendResult: (result: ActionResult) => void
   /** Have the master run the steps in a setting of the action run `runId`. Rejects when they fail. */
@@ -90,13 +96,24 @@ export type MasterLink = {
   close: () => void
 }
 
-/** Connect this Action Server to the master, forward its requests, and report state back. */
+const FIRST_RETRY_MS = 1000
+const MAX_RETRY_MS = 10_000
+const POWER_STATE_TIMEOUT_MS = 1000
+
+/**
+ * Connect this Action Server to the master, forward its requests, and report
+ * state back. Reconnects by itself: a computer that slept comes back to a
+ * connection the master has given up on.
+ */
 export function connectToMaster(
   url: string,
   host: PluginHost,
-  { onRun, onWatch, onRead }: MasterLinkHandlers,
+  { onRun, onWatch, onRead, powerState }: MasterLinkHandlers,
 ): MasterLink {
-  const socket = new WebSocket(url, { maxPayload: 64 * 1024 * 1024 })
+  let socket: WebSocket
+  let closing = false
+  let retryDelay = FIRST_RETRY_MS
+  let retryTimer: NodeJS.Timeout | undefined
   let credential = readCredential()
   const enrollIndex = process.argv.indexOf('--enroll')
   const token = (enrollIndex >= 0 ? process.argv[enrollIndex + 1] : undefined) || process.env.MACROTOUCH_ENROLL_TOKEN
@@ -118,10 +135,12 @@ export function connectToMaster(
       catalog: toCatalog(host),
       plugins: await host.installed(),
       local: process.env.MACROTOUCH_LOCAL_NODE === '1',
+      powerState: powerState(),
     }
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(hello))
   }
-  socket.on('open', () => {
+  const onOpen = () => {
+    retryDelay = FIRST_RETRY_MS
     if (credential) resendHello()
     else if (token) {
       enrolling = true
@@ -132,12 +151,12 @@ export function connectToMaster(
       )
       process.exit(78)
     }
-  })
+  }
 
   let queue = Promise.resolve()
-  /** Steps the master is running for an action here. A lost connection ends the process, so none can be left over. */
+  /** Steps the master is running for an action here. */
   const stepRuns = new Map<string, (result: StepsResult) => void>()
-  socket.on('message', (data) => {
+  const onMessage = (data: WebSocket.RawData) => {
     let message: unknown
     try {
       message = JSON.parse(data.toString())
@@ -249,24 +268,52 @@ export function connectToMaster(
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(result))
       })
     }
-  })
+  }
 
-  let oversized = false
-  socket.on('close', () => {
-    if (oversized) return
-    console.log('Master connection closed')
-    process.exit(0)
-  })
-
-  socket.on('error', (err) => {
-    if ((err as NodeJS.ErrnoException).code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
-      oversized = true
-      console.error('Master sent a WebSocket frame exceeding the 64 MiB limit; connection closed')
-      return
+  const connect = () => {
+    const current = new WebSocket(url, { maxPayload: 64 * 1024 * 1024 })
+    socket = current
+    let oversized = false
+    // The master pings; when that stops, it or the network is gone.
+    let silence: NodeJS.Timeout | undefined
+    const heard = () => {
+      clearTimeout(silence)
+      silence = setTimeout(() => current.terminate(), HEARTBEAT_TIMEOUT_MS)
     }
-    console.error('Master connection error', err)
-    process.exit(0)
-  })
+    heard()
+    current.on('open', onOpen)
+    current.on('message', onMessage)
+    for (const event of ['open', 'message', 'ping']) current.on(event, heard)
+
+    current.on('error', (err) => {
+      if ((err as NodeJS.ErrnoException).code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+        oversized = true
+        console.error('Master sent a WebSocket frame exceeding the 64 MiB limit; connection closed')
+        return
+      }
+      console.error('Master connection error', err.message)
+    })
+    current.on('close', () => {
+      clearTimeout(silence)
+      if (closing) process.exit(0)
+      // The master forgets what it asked for with the connection, and asks again on the next one.
+      onWatch({ type: 'watch-actions', actions: [] })
+      for (const [requestId, settle] of stepRuns)
+        settle({
+          type: 'steps-result',
+          requestId,
+          ok: false,
+          error: { code: 'action-failed', message: 'Lost the connection to the master' },
+        })
+      stepRuns.clear()
+      // It would only send the same frame again.
+      if (oversized) return
+      console.log(`Master connection closed, reconnecting in ${retryDelay / 1000}s`)
+      retryTimer = setTimeout(connect, retryDelay)
+      retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS)
+    })
+  }
+  connect()
 
   const sendState = (states: ActionStateEntry[]) => {
     if (socket.readyState !== WebSocket.OPEN) return
@@ -274,18 +321,44 @@ export function connectToMaster(
     socket.send(JSON.stringify(message))
   }
 
+  const sendPowerState = (state: ReportedPowerState) =>
+    new Promise<void>((resolve) => {
+      const current = socket
+      if (current.readyState !== WebSocket.OPEN) return resolve()
+      const done = () => {
+        clearTimeout(timer)
+        current.off('pong', done)
+        resolve()
+      }
+      const timer = setTimeout(done, POWER_STATE_TIMEOUT_MS)
+      const message: PowerStateReport = { type: 'power-state', state }
+      current.send(JSON.stringify(message))
+      // Answered in order, so the pong means the message has arrived.
+      current.once('pong', done)
+      current.ping()
+    })
+
   return {
     sendState,
+    sendPowerState,
     resendHello,
     sendResult: (result) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(result))
     },
     runSteps: (runId, key) =>
       new Promise((resolve, reject) => {
+        if (socket.readyState !== WebSocket.OPEN) return reject(new Error('Not connected to the master'))
         const message: RunSteps = { type: 'run-steps', requestId: uuid(), runId, key }
         stepRuns.set(message.requestId, (result) => (result.ok ? resolve() : reject(new Error(result.error.message))))
         socket.send(JSON.stringify(message))
       }),
-    close: () => socket.close(),
+    close: () => {
+      closing = true
+      clearTimeout(retryTimer)
+      if (socket.readyState !== WebSocket.OPEN) process.exit(0)
+      socket.close()
+      // The other end may be gone and never answer.
+      setTimeout(() => process.exit(0), 1000).unref()
+    },
   }
 }
