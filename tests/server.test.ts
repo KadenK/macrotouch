@@ -5,7 +5,7 @@ import net from 'node:net'
 import path from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createMacroScreen } from '../packages/shared/types'
+import { createMacroScreen, type MacroState } from '../packages/shared/types'
 import { pluginFiles } from './helpers/plugins'
 import { Client, startServer } from './helpers/server'
 
@@ -101,8 +101,12 @@ test('edits reach other editors, are saved, and impossible ones are refused', as
   assert.equal(await restore(), 200)
   backup.state.screens[screen.id].size.rows = 1.5
   assert.equal(await restore(), 400)
-  const saved = JSON.parse(await readFile(path.join(server.data, 'state.json'), 'utf8'))
-  assert.equal(saved.screens[screen.id].size.rows, 2)
+  // The server answers before it has saved. Stopping it waits for that.
+  let saved: MacroState | undefined
+  await server.restart(async () => {
+    saved = JSON.parse(await readFile(path.join(server.data, 'state.json'), 'utf8'))
+  })
+  assert.equal(saved?.screens[screen.id]?.size.rows, 2)
 })
 
 test('a plugin installed by an editor runs on the action server', async (t) => {

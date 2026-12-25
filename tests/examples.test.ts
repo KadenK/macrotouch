@@ -18,13 +18,13 @@ const sdkCli = (...args: string[]) =>
 
 /** Packs an example with the SDK's command and installs the result. */
 async function install(t: TestContext, name: string) {
-  const folder = await buildExample(t, name)
-  const packed = path.join(await tempDir(t), 'packed.mtplugin.json')
+  const folder = await buildExample(name)
+  const packed = path.join(await tempDir(), 'packed.mtplugin.json')
   const { status, stderr } = sdkCli('pack', folder, packed)
   assert.equal(status, 0, stderr)
   const files = await readPacked(packed)
   const { id } = readPackage(files)
-  const host = new PluginHost(await tempDir(t))
+  const host = new PluginHost(await tempDir())
   await host.load()
   t.after(() => host.dispose())
   await host.sync([{ id, sha256: hashOf(files), files, settings: { goal: 10 } }])
@@ -43,17 +43,17 @@ test('the face pack example installs, though it has no server code', async (t) =
   await install(t, 'face-pack')
 })
 
-test('every element an example declares is defined by its UI', async (t) => {
+test('every element an example declares is defined by its UI', async () => {
   for (const name of ['counter', 'face-pack']) {
-    const folder = await buildExample(t, name)
+    const folder = await buildExample(name)
     const manifest = JSON.parse(await readFile(path.join(folder, 'package.json'), 'utf8')).macrotouch
     const ui = await readFile(path.join(folder, manifest.ui), 'utf8')
     for (const face of manifest.faces) assert.match(ui, new RegExp(`customElements\\.define\\(["']${face.element}["']`))
   }
 })
 
-test('the packer refuses what MacroTouch would refuse', async (t) => {
-  const { status, stderr } = sdkCli('check', await tempDir(t))
+test('the packer refuses what MacroTouch would refuse', async () => {
+  const { status, stderr } = sdkCli('check', await tempDir())
   assert.equal(status, 1)
   assert.match(stderr, /empty/)
 })

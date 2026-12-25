@@ -9,7 +9,7 @@ import { PluginHost } from '../src/action-server/plugin-host'
 import { tempDir } from './helpers/plugins'
 
 test('Now Playing is not offered on Windows, where it has nothing to read', async (t) => {
-  const host = new PluginHost(await tempDir(t))
+  const host = new PluginHost(await tempDir())
   t.after(() => host.dispose())
   await host.load()
   host.get('core-media/nowPlaying')!.plugin.ctx.platform = 'win32'
@@ -55,8 +55,8 @@ test('on macOS a track control with nothing playing says so', async () => {
   await next('sent')
 })
 
-test('on macOS Now Playing shows the track of whatever plays', async (t) => {
-  const dir = await tempDir(t)
+test('on macOS Now Playing shows the track of whatever plays', async () => {
+  const dir = await tempDir()
   const read = (answer: string) => nowPlaying.states![0]!.get!({}, mac(answer, dir))
   assert.deepEqual(await read(['paused', 'A “Song”', 'An Artist', '', ''].join('\x1f')), {
     title: 'A “Song”',
@@ -66,8 +66,8 @@ test('on macOS Now Playing shows the track of whatever plays', async (t) => {
   assert.equal(await read(''), null)
 })
 
-test('macOS says what is playing, whichever apps are installed', { skip: process.platform !== 'darwin' }, async (t) => {
-  const dir = await tempDir(t)
+test('macOS says what is playing, whichever apps are installed', { skip: process.platform !== 'darwin' }, async () => {
+  const dir = await tempDir()
   const ctx = createContext({ id: 'core-media' } as Parameters<typeof createContext>[0], dir)
   assert.equal(typeof (await isMacPlaying(ctx)), 'boolean')
   assert.equal(typeof (await readMacTrack(ctx, `${dir}/art`)), 'string')

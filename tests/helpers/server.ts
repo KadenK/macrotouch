@@ -56,7 +56,7 @@ export class Client {
 
 /** The real master with its action server, on free ports and with a data folder of its own. */
 export async function startServer(t: TestContext) {
-  const data = await tempDir(t)
+  const data = await tempDir()
   const staticDir = path.join(data, 'static')
   await mkdir(staticDir)
   await writeFile(path.join(staticDir, 'index.html'), '<title>MacroTouch</title>')
@@ -120,10 +120,14 @@ export async function startServer(t: TestContext) {
     /** Starts another on the same data folder, on its own ports, and waits for it to give up. */
     async second() {
       const child = start({ MACROTOUCH_HTTP_PORT: String(await freePort()), WS_PORT: String(await freePort()) })
-      t.after(() => child.kill('SIGKILL'))
+      const closed = once(child, 'close')
+      t.after(() => {
+        child.kill('SIGKILL')
+        return closed
+      })
       let output = ''
       for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => (output += chunk))
-      const [code] = await once(child, 'close')
+      const [code] = await closed
       return { code, output }
     },
     /** Claims the install with its setup code, as the first browser does. Returns the device's cookie. */
@@ -164,10 +168,13 @@ export async function startServer(t: TestContext) {
           ...(enrollToken ? { MACROTOUCH_ENROLL_TOKEN: enrollToken } : {}),
         },
       })
-      t.after(() => process_.kill('SIGKILL'))
       let log = ''
       for (const stream of [process_.stdout, process_.stderr]) stream.on('data', (chunk) => (log += chunk))
       const ended = once(process_, 'close').then(([code]) => ({ code: code as number | null, log }))
+      t.after(() => {
+        process_.kill('SIGKILL')
+        return ended
+      })
       return {
         ended,
         log: () => log,

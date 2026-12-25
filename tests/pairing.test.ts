@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test, type TestContext } from 'node:test'
+import { test } from 'node:test'
 import { DeviceStore } from '../src/master-server/devices'
 import { PairingService } from '../src/master-server/pairing'
 import { tempDir } from './helpers/plugins'
 
-async function startPairing(t: TestContext) {
-  const data = await tempDir(t)
+async function startPairing() {
+  const data = await tempDir()
   const devices = new DeviceStore(data)
   const pairing = new PairingService(devices, data)
   const code = async () => JSON.parse(await readFile(path.join(data, 'bootstrap.json'), 'utf8')).setupCode as string
@@ -16,7 +16,7 @@ async function startPairing(t: TestContext) {
 
 test('wrong setup codes make that device wait, longer each time, and leave the code as it is', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
-  const { pairing, code } = await startPairing(t)
+  const { pairing, code } = await startPairing()
   const right = await code()
   const guess = (from?: string) => pairing.claim('AAAA-AAAA', from)
   for (let i = 0; i < 4; i++) assert.equal(guess('10.0.0.5'), undefined)
@@ -37,8 +37,8 @@ test('wrong setup codes make that device wait, longer each time, and leave the c
   assert.ok('ticket' in pairing.claim(right, '10.0.0.5')!)
 })
 
-test("an action server cannot enroll under another's id, unless it is this computer's own", async (t) => {
-  const { devices, pairing } = await startPairing(t)
+test("an action server cannot enroll under another's id, unless it is this computer's own", async () => {
+  const { devices, pairing } = await startPairing()
   const enroll = (token: string, id: string) => pairing.enroll(token, id, 'Computer')
   const first = enroll(pairing.mintEnrollmentToken('Studio').token, 'node-a')
   assert.ok(first && 'secret' in first)
