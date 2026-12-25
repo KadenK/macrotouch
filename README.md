@@ -19,9 +19,13 @@ On **macOS** and **Linux**, run this in a terminal:
 curl -fsSL https://raw.githubusercontent.com/KadenK/macrotouch/master/install.sh | sh
 ```
 
-It downloads the latest release from GitHub, compares its checksum and installs it. Run it again to update. You can read it first: [`install.sh`](install.sh).
+It downloads the latest release from GitHub, compares its checksum and installs it. You can read it first: [`install.sh`](install.sh).
 
 On **Windows**, [download MacroTouch](https://github.com/KadenK/macrotouch/releases/latest/download/MacroTouch-Setup.exe) and open the file. If Windows warns about it, choose **More info → Run anyway**.
+
+### Updating
+
+MacroTouch tells you when there is a new version, with what changed, and installs it when you choose **Update and restart**. See [Updates](docs/configuration.md#updates). Running the command above again also works.
 
 ### Without the command
 

@@ -145,7 +145,7 @@ model {
   macrotouch.remote.ws -[message]<-> macrotouch.master.gateway 'hello, snapshot, pair-request, pair-answer, view-screen, macro-trigger, state-patch, action-state, power-states, client-info, heartbeat' {
     technology 'WebSocket'
   }
-  macrotouch.editor.settings -[message]-> macrotouch.electron 'desktop settings' {
+  macrotouch.editor.settings -[message]-> macrotouch.electron 'desktop settings, checks for updates' {
     technology 'IPC (preload)'
   }
   macrotouch.editor.pair -[message]-> macrotouch.master.http 'GET /api/ip' {

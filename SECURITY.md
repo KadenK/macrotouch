@@ -22,6 +22,7 @@ MacroTouch runs commands on your computer when a device on your network asks it 
 - **Plugins aren't sandboxed.** One runs with your user's permissions, on every connected computer. Install only plugins you trust.
 - **Plugin settings aren't secret.** Every paired device receives them. Tokens belong in a plugin's secrets, which only the computers that run it get. The main computer holds a new one for a computer that is offline until it connects.
 - **Programs you run yourself are trusted.** Anything running as your user can read MacroTouch's data folder and control it.
+- **Updates are as safe as the GitHub account they come from.** The app installs one only when you choose to, and compares its checksum, but that comes from GitHub too. The packages aren't signed.
 - **It isn't made for the internet.** Keep it on a private network, or put something in front that signs people in.
 
 The certificate is downloaded over plain HTTP the first time, so compare its fingerprint with the one in **Settings → Connection** before trusting it. See [Connections](docs/configuration.md#connections).

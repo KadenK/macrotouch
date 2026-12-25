@@ -87,6 +87,8 @@ The Linux packages use sharp's WebAssembly build instead (`@img/sharp-wasm32`, k
 For maintainers:
 
 1. Run the **Release** workflow, and choose how far to raise the version of the app and of the plugin SDK. It builds and tests everything, moves the `Unreleased` part of each changelog under the new version, and drafts a GitHub release with those parts as its notes.
-2. Check the draft and publish it. That also publishes the SDK to npm.
+2. Check the draft and publish it. That also publishes the SDK to npm, and installed apps offer the release as an [update](docs/configuration.md#updates), with its notes.
+
+Apps find their file in a release by its name, so changing the name of a package in `package.json` cuts off the versions already installed. The names are in `src/electron/updater.cjs`.
 
 The SDK keeps its version, and isn't published, when nothing is under `Unreleased` in [its changelog](packages/plugin-sdk/CHANGELOG.md). The workflow stops if nothing is in the app's. Lines pushed to a changelog while it runs can end up under the new version, so check it afterwards.

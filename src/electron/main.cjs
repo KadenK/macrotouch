@@ -1,11 +1,24 @@
 'use strict'
 
-const { app, BrowserWindow, shell, ipcMain, screen, nativeImage, dialog, Tray, Menu, session } = require('electron')
+const {
+  app,
+  BrowserWindow,
+  shell,
+  ipcMain,
+  screen,
+  nativeImage,
+  dialog,
+  net,
+  Tray,
+  Menu,
+  session,
+} = require('electron')
 const { spawn } = require('child_process')
 const fs = require('fs')
 const http = require('http')
 const path = require('path')
 const WebSocket = require('ws')
+const { createUpdater, findInstall } = require('./updater.cjs')
 
 const appIconPath = path.join(__dirname, '..', 'assets', 'macrotouch-logo.png')
 const appIcon = nativeImage.createFromPath(appIconPath)
@@ -25,11 +38,21 @@ if (!gotSingleInstanceLock) {
 let mainWindow = null
 let macroPadWindow = null
 let tray = null
-let trayStatus = null
+let trayStatus = 'Starting…'
+let trayMenuShown = null
 let trayRefreshTimer = null
+// Only in an installed app, so not in development.
+let updater = null
+// The last thing to do before the app is gone.
+let afterQuit = null
 // Settings for this desktop app only, so unlike the master's they are known before
 // the master starts and do not sync to other devices.
-const DESKTOP_SETTINGS_DEFAULTS = { trayEnabled: true, minimizeOnClose: true, startOnBoot: false }
+const DESKTOP_SETTINGS_DEFAULTS = {
+  trayEnabled: true,
+  minimizeOnClose: true,
+  startOnBoot: false,
+  checkForUpdates: true,
+}
 const desktopSettingsPath = () => path.join(app.getPath('userData'), 'desktop-settings.json')
 let desktopSettings = { ...DESKTOP_SETTINGS_DEFAULTS }
 
@@ -153,14 +176,16 @@ async function waitForMaster(timeout = 15000) {
   throw new Error(`Master server did not start on ${MASTER.host}:${MASTER.httpPort} in ${timeout}ms`)
 }
 
+const appRoot = () => (app.isPackaged ? app.getAppPath() : path.join(__dirname, '..', '..'))
+const masterEntry = () => path.join(appRoot(), '.out', 'master', 'index.mjs')
+
 async function ensureMaster() {
   if (await isMasterRunning()) {
     console.log(`Using master server already running at ${MASTER_URL}`)
     return
   }
 
-  const appRoot = app.isPackaged ? app.getAppPath() : path.join(__dirname, '..', '..')
-  const entry = path.join(appRoot, '.out', 'master', 'index.mjs')
+  const entry = masterEntry()
   if (!fs.existsSync(entry)) {
     throw new Error(`Master server bundle not found at ${entry}; run "pnpm build:master"`)
   }
@@ -168,14 +193,14 @@ async function ensureMaster() {
   console.log(`Starting master server from ${entry}`)
   // Detached so the master is its own process, not tied to this window's lifetime.
   masterProcess = spawn(process.execPath, [entry], {
-    cwd: appRoot,
+    cwd: appRoot(),
     stdio: 'ignore',
     detached: true,
     windowsHide: true,
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
-      MACROTOUCH_STATIC_DIR: path.join(appRoot, '.out', 'output', 'public'),
+      MACROTOUCH_STATIC_DIR: path.join(appRoot(), '.out', 'output', 'public'),
     },
   })
   masterProcess.unref()
@@ -483,15 +508,20 @@ async function readMasterStatus() {
   })
 }
 
-function setTrayMenu(status) {
-  // Linux only picks up label changes when the whole menu is set again, so rebuild
-  // only when the status changes to avoid flicker while the menu is open.
-  if (!tray || status === trayStatus) return
+function setTrayMenu(status = trayStatus) {
   trayStatus = status
+  const update = updater?.view()
+  const newVersion = update?.notice ? update.latest.version : null
+  // Linux only picks up label changes when the whole menu is set again, so rebuild
+  // only when something changes to avoid flicker while the menu is open.
+  const shown = JSON.stringify([status, newVersion])
+  if (!tray || shown === trayMenuShown) return
+  trayMenuShown = shown
   tray.setToolTip(`MacroTouch: ${status}`)
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: status, enabled: false },
+      ...(newVersion ? [{ label: `Update to ${newVersion}…`, click: () => showWindow('/editor?update') }] : []),
       { type: 'separator' },
       { label: 'Open Editor', click: () => showWindow('/editor') },
       { label: 'Connect a Device', click: () => showWindow('/editor/devices?pair') },
@@ -506,7 +536,7 @@ function createTray() {
   // Tray icons are drawn small; Linux panels are a bit larger than the others.
   const size = process.platform === 'linux' ? 22 : 16
   tray = new Tray(appIcon.resize({ width: size, height: size }))
-  setTrayMenu('Starting…')
+  setTrayMenu()
 
   // macOS and Linux open the menu on click; Windows only does on right-click.
   if (process.platform === 'win32') {
@@ -522,7 +552,33 @@ function destroyTray() {
   clearInterval(trayRefreshTimer)
   tray?.destroy()
   tray = null
-  trayStatus = null
+  trayMenuShown = null
+}
+
+/** Checks for new versions, and shows what it finds in the editor and the tray menu. */
+function startUpdater() {
+  if (!app.isPackaged) return
+  updater = createUpdater({
+    version: app.getVersion(),
+    // An app for Intel that runs on Apple silicon is replaced by the right one.
+    install: findInstall({ arch: app.runningUnderARM64Translation ? 'arm64' : process.arch }),
+    masterCommand: `${process.execPath} ${masterEntry()}`,
+    folder: path.join(app.getPath('userData'), 'updates'),
+    automatic: () => desktopSettings.checkForUpdates,
+    onChange: (view) => {
+      mainWindow?.webContents.send('update:changed', view)
+      setTrayMenu()
+    },
+    quitThen: (last) => {
+      afterQuit = last
+      app.quit()
+    },
+    // Unlike Node's, it uses the system's proxy.
+    fetch: (url, options) => net.fetch(url, options),
+    releasesUrl: process.env.MACROTOUCH_RELEASES_URL,
+  })
+  if (process.argv.includes('--update-failed')) updater.reportFailure()
+  updater.start()
 }
 
 app.whenReady().then(async () => {
@@ -567,6 +623,15 @@ app.whenReady().then(async () => {
   })
 
   handleFromEditor('window:openMacroPad', () => openMacroPad())
+
+  handleFromEditor('update:get', () => updater?.view() ?? null)
+  handleFromEditor('update:check', () => updater?.check({ asked: true }))
+  // Not waited for: the page follows it through `update:changed`.
+  handleFromEditor('update:install', () => void updater?.update())
+  handleFromEditor('update:cancel', () => updater?.cancel())
+  handleFromEditor('update:skip', () => updater?.skip())
+  handleFromEditor('update:later', () => updater?.later())
+  startUpdater()
 
   app.on('activate', () => {
     // On macOS, show or re-create the window when the dock icon is clicked
@@ -627,6 +692,7 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   // Windows can leave a ghost icon behind otherwise.
   destroyTray()
+  afterQuit?.()
 })
 
 app.on('before-quit', (event) => {

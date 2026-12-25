@@ -11,14 +11,11 @@
     <div class="settings-content">
       <h1 class="title">{{ currentLabel }}</h1>
 
-      <!-- Editor -->
-      <template v-if="section === 'editor'">
-        <SettingsGroup title="UI">
+      <!-- General -->
+      <template v-if="section === 'general'">
+        <SettingsGroup title="Appearance">
           <SettingRow label="Dark mode">
             <ToggleSwitch :model-value="isDark" aria-label="Dark mode" @update:model-value="toggleTheme" />
-          </SettingRow>
-          <SettingRow label="Show macro labels">
-            <ToggleSwitch v-model="showEditorLabels" aria-label="Show macro labels" />
           </SettingRow>
         </SettingsGroup>
 
@@ -37,7 +34,16 @@
             <ToggleSwitch v-model="minimizeOnClose" :disabled="!trayEnabled" aria-label="Minimize on close" />
           </SettingRow>
         </SettingsGroup>
+
+        <UpdateSettings v-if="desktop" v-model:automatic="checkForUpdates" />
       </template>
+
+      <!-- Editor -->
+      <SettingsGroup v-else-if="section === 'editor'" title="Display">
+        <SettingRow label="Show macro labels">
+          <ToggleSwitch v-model="showEditorLabels" aria-label="Show macro labels" />
+        </SettingRow>
+      </SettingsGroup>
 
       <PluginsSettings v-else-if="section === 'plugins'" />
       <ConnectionSettings v-else-if="section === 'connection'" />
@@ -103,6 +109,7 @@ import BackupSettings from '~/components/settings/BackupSettings.vue'
 import ConnectionSettings from '~/components/settings/ConnectionSettings.vue'
 import SettingRow from '~/components/settings/SettingRow.vue'
 import SettingsGroup from '~/components/settings/SettingsGroup.vue'
+import UpdateSettings from '~/components/settings/UpdateSettings.vue'
 import PluginsSettings from '~/components/settings/plugins/PluginsSettings.vue'
 import SidebarItem from '~/components/ui/SidebarItem.vue'
 import SidebarSection from '~/components/ui/SidebarSection.vue'
@@ -112,6 +119,7 @@ definePageMeta({ layout: 'sidebar' })
 
 // --- Sections (sidebar tabs) ---
 const sections = [
+  { id: 'general', label: 'General' },
   { id: 'editor', label: 'Editor' },
   { id: 'remote', label: 'Remote' },
   { id: 'defaults', label: 'Defaults' },
@@ -120,7 +128,7 @@ const sections = [
   { id: 'backup', label: 'Backup' },
 ] as const
 
-const section = ref<(typeof sections)[number]['id']>('editor')
+const section = ref<(typeof sections)[number]['id']>('general')
 const currentLabel = computed(() => sections.find((s) => s.id === section.value)?.label)
 
 const { isDark, toggle: toggleTheme } = useTheme()
@@ -178,6 +186,7 @@ function desktopSetting<K extends keyof DesktopSettings>(key: K) {
 const trayEnabled = desktopSetting('trayEnabled')
 const minimizeOnClose = desktopSetting('minimizeOnClose')
 const startOnBoot = desktopSetting('startOnBoot')
+const checkForUpdates = desktopSetting('checkForUpdates')
 </script>
 
 <style scoped>

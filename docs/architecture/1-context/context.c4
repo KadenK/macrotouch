@@ -12,6 +12,10 @@ model {
     description 'Apps and services that plugins control, such as Steam, Discord, and Home Assistant'
   }
 
+  github = external 'GitHub' {
+    description 'Has the releases of MacroTouch'
+  }
+
   macrotouch = system 'MacroTouch' {
     description 'Turns phones and tablets on the local network into macro pads'
   }
@@ -20,7 +24,7 @@ model {
 views "1. Context" {
   view index {
     title 'System Context'
-    include user, macrotouch, os, apps
+    include user, macrotouch, os, apps, github
     // Lifecycle arrows (OS starts MacroTouch at login) belong on Layer 2, not here
     exclude os -> macrotouch
     include user -> macrotouch with {
@@ -28,6 +32,9 @@ views "1. Context" {
     }
     include macrotouch -> os with {
       title 'controls keyboard, media, and apps'
+    }
+    include macrotouch -> github with {
+      title 'gets new versions'
     }
     include macrotouch -> apps with {
       title 'controls through plugins'

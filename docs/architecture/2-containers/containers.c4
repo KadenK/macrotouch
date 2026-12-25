@@ -2,7 +2,7 @@
 model {
   extend macrotouch {
     electron = container 'Desktop App' {
-      description 'Shows the editor window and optional tray icon; starts the master server if it is not running'
+      description 'Shows the editor window and optional tray icon; starts the master server if it is not running; updates itself'
       technology 'Electron'
     }
 
@@ -42,7 +42,7 @@ model {
     }
 
     desktopSettings = datastore 'Desktop Settings' {
-      description 'Start on login, tray icon, and quit when closed, for this computer'
+      description 'Start on login, tray icon, quit when closed, and update checks and choices, for this computer'
       technology 'JSON file'
     }
 
@@ -88,6 +88,9 @@ model {
     }
   }
 
+  macrotouch.electron -> github 'finds and downloads new versions' {
+    technology 'HTTPS'
+  }
   user -> macrotouch.editor 'edits macros'
   user -> macrotouch.remote 'taps macros'
   os -> macrotouch.master 'starts at login (optional, no tray)' {
@@ -101,7 +104,7 @@ model {
 views "2. Containers" {
   view containers of macrotouch {
     title 'Containers'
-    include *, user, os
+    include *, user, os, github
     // Summary titles for edges that roll up from Level 3 as [...]
     include macrotouch.editor -> macrotouch.master with {
       title 'pairs, loads pages and plugin faces, syncs edits, installs plugins, uploads and crops macro images'

@@ -12,6 +12,8 @@
     </NavTabs>
 
     <div class="header-actions">
+      <UpdateNotice />
+
       <button
         v-if="desktopApp"
         type="button"
@@ -30,6 +32,7 @@
 
 <script lang="ts" setup>
 import ConnectionStatus from '~/components/ConnectionStatus.vue'
+import UpdateNotice from '~/components/update/UpdateNotice.vue'
 import NavTab from '~/components/ui/NavTab.vue'
 import NavTabs from '~/components/ui/NavTabs.vue'
 

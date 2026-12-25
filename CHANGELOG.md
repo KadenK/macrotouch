@@ -4,6 +4,18 @@ What changed for people who use MacroTouch or write plugins. The SDK has [its ow
 
 ## Unreleased
 
+### Added
+
+- The desktop app tells you about a new version and what changed in it, and updates itself when you say so. You can also skip a version or be reminded a day later. Turn the check off under Settings → General.
+
+### Changed
+
+- Settings has a General tab, with dark mode and the desktop app's own settings. They were under Editor.
+
+### Fixed
+
+- The server could stop, leaving an empty window, when a device left a page just as it was being sent.
+
 ## 0.0.10 (2026-12-25)
 
 ### Added
