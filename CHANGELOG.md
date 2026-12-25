@@ -4,6 +4,8 @@ What changed for people who use MacroTouch or write plugins. The SDK has [its ow
 
 ## Unreleased
 
+## 0.0.10 (2026-12-25)
+
 ### Added
 
 - One command installs or updates MacroTouch on macOS and Linux. It is in the [README](README.md#install).

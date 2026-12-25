@@ -12,7 +12,7 @@
     "pack:plugin": "pnpm build && macrotouch-plugin pack"
   },
   "devDependencies": {
-    "@macrotouch/plugin-sdk": "^0.2.0",
+    "@macrotouch/plugin-sdk": "^0.1.2",
     "@types/node": "^24.0.0",
     "esbuild": "^0.28.2",
     "typescript": "^6.0.3"

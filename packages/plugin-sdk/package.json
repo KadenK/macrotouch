@@ -1,6 +1,6 @@
 {
   "name": "@macrotouch/plugin-sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Types, helpers and packing tool for MacroTouch plugins",
   "keywords": [
     "macrotouch",
