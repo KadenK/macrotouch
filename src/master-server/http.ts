@@ -131,11 +131,14 @@ export function startHttpServer(
   const devUi = process.env.MACROTOUCH_DEV_UI ? createDevUi(process.env.MACROTOUCH_DEV_UI) : undefined
 
   /** A file that vanishes, or a reader that leaves, ends this response and nothing else. */
-  const stream = (file: string, res: http.ServerResponse) =>
+  const stream = (file: string, res: http.ServerResponse) => {
+    // The reader left while the file was looked up. Instead of calling back, `pipeline` would throw.
+    if (res.destroyed) return
     pipeline(fs.createReadStream(file), res, (error) => {
       if (error && (error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE')
         console.warn(`[HTTP] could not send ${file}:`, error.message)
     })
+  }
 
   const sendFile = (res: http.ServerResponse, filePath: string, headOnly: boolean) => {
     const ext = path.extname(filePath).toLowerCase()

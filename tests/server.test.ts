@@ -222,3 +222,21 @@ test('quitting saves the last edit and lets plugins finish stopping', async (t) 
   assert.equal(await readFile(file, 'utf8'), 'done')
   assert.equal(JSON.parse(await readFile(path.join(server.data, 'state.json'), 'utf8')).settings.showEditorLabels, true)
 })
+
+test('devices that leave while a page is being sent do not stop the server', async (t) => {
+  const server = await startServer(t)
+  const { port, hostname } = new URL(server.base)
+  for (let round = 0; round < 20; round++) {
+    const sockets = await Promise.all(
+      Array.from({ length: 100 }, async () => {
+        const socket = net.connect(Number(port), hostname)
+        await once(socket, 'connect')
+        return socket.on('error', () => {})
+      }),
+    )
+    // The request and the goodbye arrive together, so the server is still looking up the file when they are gone.
+    for (const socket of sockets) socket.write(`GET / HTTP/1.1\r\nHost: ${hostname}:${port}\r\n\r\n`)
+    for (const socket of sockets) socket.destroySoon()
+  }
+  assert.equal((await fetch(server.base)).status, 200)
+})
